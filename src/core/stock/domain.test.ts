@@ -1,6 +1,6 @@
 import { parseCalendarDate, parseInstant } from '@lib/clock';
 import { describe, expect, it } from 'vitest';
-import { ACTIVE_STATUSES, ENDED_STATUSES, STATUSES } from './constants';
+import { ACTIVE_STATUSES, ENDED_STATUSES, LOCATIONS, STATUSES } from './constants';
 import type { SplitLotInput, StockLot, StockLotBase } from './domain';
 import * as Lot from './domain';
 import { StockLotSnapshot } from './schemas';
@@ -164,6 +164,31 @@ describe('adjust', () => {
   });
 });
 
+describe('move', () => {
+  it.each(ACTIVE_STATUSES)('%s の在庫を移動しても残量・期限などの情報を保持する', (status) => {
+    const lot: StockLot = { ...activeLot, status };
+    expect(Lot.move(lot, { location: 'freezer' }, occurredAt)).toEqual({
+      ...lot,
+      location: 'freezer',
+      updatedAt: occurredAt,
+    });
+  });
+
+  it.each(LOCATIONS)('%s へ移動でき、同じ場所の指定も受け入れる', (location) => {
+    expect(Lot.move(activeLot, { location }, occurredAt)).toEqual({
+      ...activeLot,
+      location,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it.each(endedLots)('$status の在庫は移動できない', (lot) => {
+    expect(() => Lot.move(lot, { location: 'freezer' }, occurredAt)).toThrow(
+      InvalidTransitionError,
+    );
+  });
+});
+
 describe('void', () => {
   it.each(ACTIVE_STATUSES)('%sを無効化すると残量を保持し、終了・更新時刻を設定する', (status) => {
     const lot: StockLot = { ...activeLot, status };
@@ -209,6 +234,10 @@ const operations = [
   {
     name: '在庫なしへの補正',
     run: (lot: StockLot, at = occurredAt) => Lot.adjust(lot, { status: 'closed' }, at),
+  },
+  {
+    name: '移動',
+    run: (lot: StockLot, at = occurredAt) => Lot.move(lot, { location: 'freezer' }, at),
   },
   { name: '無効化', run: (lot: StockLot, at = occurredAt) => Lot.void(lot, at) },
 ];

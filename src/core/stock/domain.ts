@@ -144,6 +144,19 @@ export const adjust = (lot: StockLot, input: AdjustInput, occurredAt: Instant): 
   });
 };
 
+export type MoveInput = Readonly<{
+  location: Location;
+}>;
+
+export const move = (lot: StockLot, input: MoveInput, occurredAt: Instant): StockLot => {
+  validateTransition('move', lot.status, lot.status);
+  return checkedUpdate(lot, {
+    ...lot,
+    location: input.location,
+    updatedAt: occurredAt,
+  });
+};
+
 export type SplitLotInput = Readonly<{
   source: {
     status: ActiveStockStatus;
