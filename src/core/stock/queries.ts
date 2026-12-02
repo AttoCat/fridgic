@@ -1,8 +1,8 @@
 import { stockLots } from '@schema';
 import { eq, inArray, ne } from 'void/db';
 import type { Database } from '../../infrastructure/db';
-import { fromSnapshot, StockLotNotFoundError, type StockLot, type StockLotId } from './domain';
-import { StockLotSnapshot } from './schemas';
+import { StockLotNotFoundError, type StockLot, type StockLotId } from './domain';
+import { fromSnapshot, StockLotSnapshot } from './snapshot';
 
 function toDomain(row: typeof stockLots.$inferSelect): StockLot {
   return fromSnapshot(StockLotSnapshot.parse(row));
