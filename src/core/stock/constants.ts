@@ -13,17 +13,41 @@ export const CATEGORIES = [
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
 
-export const STATUSES = ['full', 'half', 'low', 'closed', 'voided'] as const;
-export type StockStatus = (typeof STATUSES)[number];
-
-export const ACTIVE_STATUSES = ['full', 'half', 'low'] as const satisfies readonly StockStatus[];
-export type ActiveStockStatus = (typeof ACTIVE_STATUSES)[number];
-
+export const ACTIVE_STATUSES = ['full', 'half', 'low'] as const;
 // 終了の経緯はイベントで区別し、誤登録の無効化は voided で表す。
-export const ENDED_STATUSES = ['closed', 'voided'] as const satisfies readonly StockStatus[];
+export const ENDED_STATUSES = ['closed', 'voided'] as const;
+export const STATUSES = [...ACTIVE_STATUSES, ...ENDED_STATUSES] as const;
+
+export type ActiveStockStatus = (typeof ACTIVE_STATUSES)[number];
+export type EndedStockStatus = (typeof ENDED_STATUSES)[number];
+export type StockStatus = (typeof STATUSES)[number];
 
 export const EXPIRY_TYPES = ['use_by', 'best_before'] as const;
 export type ExpiryType = (typeof EXPIRY_TYPES)[number];
 
 export const EXPIRY_SOURCES = ['estimated', 'user_input'] as const;
 export type ExpirySource = (typeof EXPIRY_SOURCES)[number];
+
+export const EVENT_TYPES = [
+  'create',
+  'split',
+  'adjust',
+  'consume',
+  'move',
+  'discard',
+  'void',
+  'revert',
+] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+
+export const DISCARD_REASONS = ['expired', 'spoiled', 'leftover', 'other'] as const;
+export type DiscardReason = (typeof DISCARD_REASONS)[number];
+
+export const ADJUST_REASONS = [
+  'forgot_to_record',
+  'consumption_mistake',
+  'count_error',
+  'reconciliation',
+  'other',
+] as const;
+export type AdjustReason = (typeof ADJUST_REASONS)[number];

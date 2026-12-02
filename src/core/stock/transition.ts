@@ -1,7 +1,6 @@
-import { ACTIVE_STATUSES, StockStatus } from './constants';
-import type { EventType } from './events';
+import { ACTIVE_STATUSES, type EventType, type StockStatus } from './constants';
 
-type TransitionEvent = Exclude<EventType, 'purchase' | 'undo'>;
+type TransitionEvent = Exclude<EventType, 'create' | 'revert'>;
 
 type Table = Partial<Record<StockStatus, readonly StockStatus[]>>;
 
