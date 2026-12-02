@@ -19,3 +19,22 @@ export const stockLots = sqliteTable('stock_lots', {
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
+
+export const stockEvents = sqliteTable(
+  'stock_events',
+  {
+    id: text('id').primaryKey(),
+    lotId: text('lot_id').notNull(),
+    lotVersion: integer('lot_version').notNull(),
+    operationId: text('operation_id').notNull(),
+    eventType: text('event_type', { enum: EVENT_TYPES }).notNull(),
+    beforeState: text('before_state', { mode: 'json' }).$type<StockLotSnapshot | null>(),
+    afterState: text('after_state', { mode: 'json' }).$type<StockLotSnapshot>().notNull(),
+    reason: text('reason'),
+    note: text('note'),
+    revertOfEventId: text('revert_of_event_id'),
+    revertedAt: text('reverted_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [uniqueIndex('stock_events_lot_version_unique').on(table.lotId, table.lotVersion)],
+);
