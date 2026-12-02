@@ -21,6 +21,7 @@ const row: Row = {
   expirySource: 'estimated',
   purchaseItemId: null,
   memo: null,
+  version: 7,
   endedAt: null,
   createdAt: '2026-11-19T15:30:00Z',
   updatedAt: '2026-11-19T15:30:00Z',
@@ -40,11 +41,11 @@ const databaseReturning = (rows: Row[]): Database => {
     id TEXT PRIMARY KEY, food_name TEXT NOT NULL, category TEXT NOT NULL,
     location TEXT NOT NULL, status TEXT NOT NULL, quantity_text TEXT NOT NULL,
     expires_on TEXT, expiry_type TEXT, expiry_source TEXT NOT NULL,
-    purchase_item_id TEXT, memo TEXT, ended_at TEXT,
+    purchase_item_id TEXT, memo TEXT, version INTEGER NOT NULL, ended_at TEXT,
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
   )`);
   const insert = connection.prepare(
-    'INSERT INTO stock_lots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO stock_lots VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   );
   for (const row of rows) {
     insert.run(
@@ -59,6 +60,7 @@ const databaseReturning = (rows: Row[]): Database => {
       row.expirySource,
       row.purchaseItemId,
       row.memo,
+      row.version,
       row.endedAt,
       row.createdAt,
       row.updatedAt,

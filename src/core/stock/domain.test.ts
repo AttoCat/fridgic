@@ -1,9 +1,9 @@
-import { parseCalendarDate, parseInstant } from '@lib/clock';
+import { parseCalendarDate, parseInstant, type Instant } from '@lib/clock';
 import { describe, expect, it } from 'vitest';
 import { ACTIVE_STATUSES, ENDED_STATUSES, LOCATIONS, STATUSES } from './constants';
-import type { SplitLotInput, StockLot, StockLotBase } from './domain';
+import type { SplitLotInput, StockLot, UncheckedStockLot } from './domain';
 import * as Lot from './domain';
-import { StockLotSnapshot } from './schemas';
+import { StockLotSnapshot, toSnapshot } from './snapshot';
 import { InvalidTransitionError } from './transition';
 
 const createdAt = parseInstant('2026-11-19T15:30:00Z');
@@ -22,6 +22,7 @@ const activeLot: StockLot = Object.freeze({
   expirySource: 'estimated',
   purchaseItemId: 'purchase-item-id',
   memo: '開封済み',
+  version: 1,
   endedAt: null,
   createdAt,
   updatedAt: createdAt,
@@ -31,6 +32,7 @@ const closedLot: StockLot = Object.freeze({
   ...activeLot,
   status: 'closed',
   quantityText: '0',
+  version: 3,
   endedAt: occurredAt,
   updatedAt: occurredAt,
 });
@@ -44,7 +46,7 @@ const voidedLot: StockLot = Object.freeze({
 
 const endedLots = [closedLot, voidedLot];
 
-const activeSnapshot: StockLotSnapshot = {
+const activeSnapshot = StockLotSnapshot.parse({
   id: 'testId',
   foodName: 'りんご',
   category: 'vegetable',
@@ -56,10 +58,11 @@ const activeSnapshot: StockLotSnapshot = {
   expirySource: 'estimated',
   purchaseItemId: 'purchase-item-id',
   memo: '開封済み',
+  version: 1,
   endedAt: null,
   createdAt: '2026-11-19T15:30:00Z',
   updatedAt: '2026-11-19T15:30:00Z',
-};
+});
 
 describe('consume', () => {
   it('部分消費すると残量・状態・更新時刻を変更し、その他の情報を保持する', () => {
@@ -67,6 +70,7 @@ describe('consume', () => {
       ...activeLot,
       quantityText: '1/2個',
       status: 'half',
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -76,6 +80,7 @@ describe('consume', () => {
     expect(Lot.consume(lot, { status: 'low', quantityText: '1切れ' }, occurredAt)).toEqual({
       ...lot,
       quantityText: '1切れ',
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -87,6 +92,7 @@ describe('consume', () => {
       status: 'closed',
       quantityText: '0',
       endedAt: occurredAt,
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -116,6 +122,7 @@ describe('discard', () => {
       status: 'closed',
       quantityText: '0',
       endedAt: occurredAt,
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -132,6 +139,7 @@ describe('adjust', () => {
       ...lot,
       status: 'full',
       quantityText: '2個',
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -141,6 +149,7 @@ describe('adjust', () => {
       ...activeLot,
       status: 'low',
       quantityText: '1切れ',
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -152,6 +161,7 @@ describe('adjust', () => {
       status: 'closed',
       quantityText: '0',
       endedAt: occurredAt,
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -170,6 +180,7 @@ describe('move', () => {
     expect(Lot.move(lot, { location: 'freezer' }, occurredAt)).toEqual({
       ...lot,
       location: 'freezer',
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -178,6 +189,7 @@ describe('move', () => {
     expect(Lot.move(activeLot, { location }, occurredAt)).toEqual({
       ...activeLot,
       location,
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -196,6 +208,7 @@ describe('void', () => {
       ...lot,
       status: 'voided',
       endedAt: occurredAt,
+      version: 2,
       updatedAt: occurredAt,
     });
   });
@@ -206,6 +219,7 @@ describe('void', () => {
       ...closedLot,
       status: 'voided',
       endedAt: voidedAt,
+      version: 4,
       updatedAt: voidedAt,
     });
   });
@@ -244,36 +258,141 @@ const operations = [
 
 const splitInput: SplitLotInput = {
   source: { status: 'half', quantityText: '1/2個' },
-  child: {
-    id: 'child-id' as Lot.StockLotId,
-    status: 'full',
-    quantityText: '1/2個',
-    location: 'freezer',
-    expiresOn: parseCalendarDate('2026-12-19'),
-    expiryType: 'best_before',
-    expirySource: 'estimated',
-  },
+  children: [
+    {
+      id: 'child-id' as Lot.StockLotId,
+      status: 'full',
+      quantityText: '1/2個',
+      location: 'freezer',
+      expiresOn: parseCalendarDate('2026-12-19'),
+      expiryType: 'best_before',
+      expirySource: 'estimated',
+    },
+  ],
 };
 
 describe('split', () => {
-  it('元ロットの残量を更新し、共通情報を引き継いだ別ロットを作成する', () => {
-    const { remaining, extracted } = Lot.split(activeLot, splitInput, occurredAt);
-    expect(remaining).toEqual({ ...activeLot, ...splitInput.source, updatedAt: occurredAt });
-    expect(extracted).toEqual({
-      ...activeLot,
-      ...splitInput.child,
-      createdAt: occurredAt,
-      updatedAt: occurredAt,
-    });
-    expect(Lot.toSnapshot(activeLot)).toEqual(activeSnapshot);
+  it('元ロットの残量を更新し、共通情報を引き継いだ複数の子ロットを作成できる', () => {
+    const input: SplitLotInput = {
+      source: { status: 'low', quantityText: '100g' },
+      children: [
+        { ...splitInput.children[0], quantityText: '200g' },
+        {
+          ...splitInput.children[0],
+          id: 'second-child-id' as Lot.StockLotId,
+          location: 'fridge',
+          status: 'half',
+          quantityText: '50g',
+          expiresOn: null,
+          expiryType: null,
+        },
+      ],
+    };
+    const { remaining, extracted } = Lot.split(activeLot, input, occurredAt);
+
+    expect(remaining).toEqual({ ...activeLot, ...input.source, version: 2, updatedAt: occurredAt });
+    expect(extracted).toEqual(
+      input.children.map((child) => ({
+        ...activeLot,
+        ...child,
+        createdAt: occurredAt,
+        version: 1,
+        updatedAt: occurredAt,
+      })),
+    );
+    expect(toSnapshot(activeLot)).toEqual(activeSnapshot);
   });
 
-  it('元と同じIDへの分割を拒否する', () => {
+  it.each(ACTIVE_STATUSES)('%s の全量を分割すると元ロットを終了する', (status) => {
+    const { remaining, extracted } = Lot.split(
+      { ...activeLot, status },
+      {
+        source: { status: 'closed' },
+        children: [
+          splitInput.children[0],
+          { ...splitInput.children[0], id: 'second-child-id' as Lot.StockLotId },
+        ],
+      },
+      occurredAt,
+    );
+    expect(remaining).toEqual({
+      ...activeLot,
+      status: 'closed',
+      quantityText: '0',
+      endedAt: occurredAt,
+      version: 2,
+      updatedAt: occurredAt,
+    });
+    expect(extracted).toHaveLength(2);
+    expect(extracted.every((child) => child.status === 'full' && child.endedAt === null)).toBe(
+      true,
+    );
+  });
+
+  it('分割は元ロットのversionだけを進め、子は1から始める', () => {
+    const { remaining, extracted } = Lot.split(
+      { ...activeLot, version: 7 },
+      splitInput,
+      occurredAt,
+    );
+    expect(remaining.version).toBe(8);
+    expect(extracted.map((child) => child.version)).toEqual([1]);
+  });
+
+  it('子が0件の場合は実行時にも拒否する', () => {
+    const input = { ...splitInput, children: [] } as unknown as SplitLotInput;
+    expect(() => Lot.split(activeLot, input, occurredAt)).toThrow(Lot.InvariantViolationError);
+  });
+
+  it.each([
+    ['子同士のIDが重複する', [splitInput.children[0], splitInput.children[0]]],
+    ['1件目の子が元と同じIDの', [{ ...splitInput.children[0], id: activeLot.id }]],
+    [
+      '2件目以降の子が元と同じIDの',
+      [splitInput.children[0], { ...splitInput.children[0], id: activeLot.id }],
+    ],
+  ] as const)('%s場合は分割を拒否する', (_, children) => {
+    expect(() =>
+      Lot.split(activeLot, { source: splitInput.source, children: children }, occurredAt),
+    ).toThrow(Lot.InvariantViolationError);
+  });
+
+  it('分割で元ロットの残量段階を増やすことはできない', () => {
+    expect(() => Lot.split({ ...activeLot, status: 'low' }, splitInput, occurredAt)).toThrow(
+      InvalidTransitionError,
+    );
+  });
+
+  it('子の検証に失敗しても元ロットは変更しない', () => {
     expect(() =>
       Lot.split(
         activeLot,
-        { ...splitInput, child: { ...splitInput.child, id: activeLot.id } },
+        {
+          ...splitInput,
+          children: [
+            splitInput.children[0],
+            {
+              ...splitInput.children[0],
+              id: 'invalid-child' as Lot.StockLotId,
+              quantityText: '',
+            },
+          ],
+        },
         occurredAt,
+      ),
+    ).toThrow(Lot.InvariantViolationError);
+    expect(toSnapshot(activeLot)).toEqual(activeSnapshot);
+  });
+
+  it('全量分割でも前回更新より古い操作時刻を拒否する', () => {
+    expect(() =>
+      Lot.split(
+        { ...activeLot, updatedAt: occurredAt },
+        {
+          ...splitInput,
+          source: { status: 'closed' },
+        },
+        createdAt,
       ),
     ).toThrow(Lot.InvariantViolationError);
   });
@@ -288,6 +407,7 @@ describe('create', () => {
     expect(Lot.create(activeLot, occurredAt)).toEqual({
       ...activeLot,
       createdAt: occurredAt,
+      version: 1,
       updatedAt: occurredAt,
     });
   });
@@ -299,23 +419,71 @@ describe('create', () => {
   });
 });
 
+describe('revert', () => {
+  it('create 操作を取り消すと、ステータスは voided になる', () => {
+    expect(Lot.revert(activeLot, null, occurredAt)).toEqual({
+      ...activeLot,
+      status: 'voided',
+      version: 2,
+      updatedAt: occurredAt,
+      endedAt: occurredAt,
+    });
+  });
+  it('変更操作を取り消すと、状態が巻き戻る', () => {
+    expect(Lot.revert(closedLot, toSnapshot(activeLot), occurredAt)).toEqual({
+      ...activeLot,
+      version: 4,
+      updatedAt: occurredAt,
+    });
+  });
+  it('別ロットIDを持つLotには戻せない', () => {
+    expect(() => {
+      Lot.revert(
+        closedLot,
+        toSnapshot({ ...activeLot, id: 'other-id' as Lot.StockLotId }),
+        occurredAt,
+      );
+    }).toThrow('Snapshot lot ID mismatch');
+  });
+  it('前回の更新より古い操作時刻は拒否する', () => {
+    expect(() => Lot.revert(closedLot, toSnapshot(activeLot), createdAt)).toThrow(
+      Lot.InvariantViolationError,
+    );
+  });
+});
+
 describe('操作に共通する保証', () => {
+  it.each(operations)('$name は同じ時刻の操作でもversionを1増やす', ({ run }) => {
+    const lot = { ...activeLot, version: 7, updatedAt: occurredAt };
+    expect(run(lot).version).toBe(8);
+    expect(lot.version).toBe(7);
+  });
+
+  it('versionが安全な整数の上限に達した場合は更新を拒否する', () => {
+    expect(() =>
+      Lot.move(
+        { ...activeLot, version: Number.MAX_SAFE_INTEGER },
+        { location: 'freezer' },
+        occurredAt,
+      ),
+    ).toThrow(Lot.InvariantViolationError);
+  });
+
   it.each([
     ...operations,
-    { name: '分割', run: (lot: StockLot, at = occurredAt) => Lot.split(lot, splitInput, at) },
-  ])('$name は前回の更新より古い操作時刻を拒否する', ({ run }) => {
+    {
+      name: '分割',
+      run: (lot: StockLot, at: Instant) => Lot.split(lot, splitInput, at),
+    },
+  ])('$name は前回の更新時より古い操作時刻を拒否する', ({ run }) => {
     expect(() => run({ ...activeLot, updatedAt: occurredAt }, createdAt)).toThrow(
       Lot.InvariantViolationError,
     );
   });
   it.each(operations)('$name は入力を変更せず、新しいロットを返す', ({ run }) => {
-    const before = Lot.toSnapshot(activeLot);
+    const before = toSnapshot(activeLot);
     expect(run(activeLot)).not.toBe(activeLot);
-    expect(Lot.toSnapshot(activeLot)).toEqual(before);
-  });
-
-  it.each(operations)('$name は作成前の操作時刻を拒否する', ({ run }) => {
-    expect(() => run(activeLot, beforeCreation)).toThrow(Lot.InvariantViolationError);
+    expect(toSnapshot(activeLot)).toEqual(before);
   });
 
   it.each(['consume', 'adjust'] as const)('%s は空の数量テキストを拒否する', (operation) => {
@@ -327,6 +495,15 @@ describe('操作に共通する保証', () => {
 });
 
 describe('assertInvariants', () => {
+  it.each([0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])(
+    '不正なversionを拒否する: %s',
+    (version) => {
+      expect(() => Lot.assertInvariants({ ...activeLot, version })).toThrow(
+        Lot.InvariantViolationError,
+      );
+    },
+  );
+
   it.each(STATUSES)('%s の正当なロットを受け入れる', (status) => {
     const lot = ACTIVE_STATUSES.some((active) => active === status)
       ? { ...activeLot, status }
@@ -346,7 +523,7 @@ describe('assertInvariants', () => {
     );
   });
 
-  const invalidLots: { name: string; patch: Partial<StockLotBase> }[] = [
+  const invalidLots: { name: string; patch: Partial<UncheckedStockLot> }[] = [
     { name: 'IDが空', patch: { id: '' as Lot.StockLotId } },
     { name: '食材名が空', patch: { foodName: '' } },
     { name: '数量テキストが空', patch: { quantityText: '' } },
@@ -391,65 +568,5 @@ describe('assertInvariants', () => {
     expect(() =>
       Lot.assertInvariants({ ...activeLot, expirySource: 'user_input', expiryType }),
     ).not.toThrow();
-  });
-});
-
-describe('toSnapshot / fromSnapshot', () => {
-  it('全フィールドを保持し、日付・時刻を文字列に変換する', () => {
-    expect(Lot.toSnapshot(activeLot)).toEqual(activeSnapshot);
-    expect(StockLotSnapshot.safeParse(Lot.toSnapshot(activeLot)).success).toBe(true);
-  });
-
-  it('文字列の日付・時刻からドメインの値へ復元する', () => {
-    const lot = Lot.fromSnapshot(activeSnapshot);
-    expect(lot).toEqual(activeLot);
-    expect(lot.expiresOn?.equals(activeLot.expiresOn!)).toBe(true);
-    expect(lot.createdAt.equals(createdAt)).toBe(true);
-    expect(lot.updatedAt.equals(createdAt)).toBe(true);
-  });
-
-  it.each([activeLot, closedLot, voidedLot])('$status のJSON保存・復元で情報を失わない', (lot) => {
-    const json: unknown = JSON.parse(JSON.stringify(Lot.toSnapshot(lot)));
-    const restored = Lot.fromSnapshot(StockLotSnapshot.parse(json));
-    expect(restored).toEqual(lot);
-    expect(restored.endedAt?.equals(lot.endedAt!)).toBe(lot.endedAt === null ? undefined : true);
-  });
-
-  it('nullableな情報をnullのまま保存・復元する', () => {
-    const lot: StockLot = {
-      ...activeLot,
-      expiresOn: null,
-      expiryType: null,
-      purchaseItemId: null,
-      memo: null,
-    };
-    const snapshot = Lot.toSnapshot(lot);
-    expect(snapshot).toEqual({
-      ...activeSnapshot,
-      expiresOn: null,
-      expiryType: null,
-      purchaseItemId: null,
-      memo: null,
-    });
-    expect(Lot.fromSnapshot(snapshot)).toEqual(lot);
-  });
-
-  it('構造が正しくても不変条件を満たさないスナップショットは復元できない', () => {
-    const snapshot = StockLotSnapshot.parse({
-      ...activeSnapshot,
-      status: 'closed',
-      endedAt: occurredAt.toString(),
-    });
-    expect(() => Lot.fromSnapshot(snapshot)).toThrow(Lot.InvariantViolationError);
-  });
-
-  it.each([
-    { expiresOn: '2026-13-01' },
-    { createdAt: 'invalid-instant' },
-    { updatedAt: 'invalid-instant' },
-    { status: 'closed', quantityText: '0', endedAt: 'invalid-instant' },
-  ])('不正な日付・時刻は復元できない: %j', (patch) => {
-    const snapshot = StockLotSnapshot.parse({ ...activeSnapshot, ...patch });
-    expect(() => Lot.fromSnapshot(snapshot)).toThrow(RangeError);
   });
 });
