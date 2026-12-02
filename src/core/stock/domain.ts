@@ -1,4 +1,4 @@
-import { CalendarDate, Instant, isAfter, parseCalendarDate, parseInstant } from '@lib/clock';
+import { CalendarDate, Instant, isAfter } from '@lib/clock';
 import { Id } from '@lib/id';
 import {
   ACTIVE_STATUSES,
@@ -9,7 +9,7 @@ import {
   Location,
   StockStatus,
 } from './constants';
-import { StockLotSnapshot } from './schemas';
+import { StockLotSnapshot, fromSnapshot } from './snapshot';
 import { validateTransition } from './transition';
 
 export type StockLotId = Id<'StockLot'>;
@@ -19,39 +19,30 @@ export type StockLotBase = Readonly<{
   foodName: string;
   category: Category;
   location: Location;
-  status: StockStatus;
   quantityText: string;
   expiresOn: CalendarDate | null;
   expiryType: ExpiryType | null;
   expirySource: ExpirySource;
   purchaseItemId: string | null;
   memo: string | null;
-  endedAt: Instant | null;
+  // ロット単位の更新番号。作成は1、操作ごとに1増やす。
+  version: number;
   createdAt: Instant;
   updatedAt: Instant;
 }>;
 
-type ActiveStockLot = StockLotBase &
+type ActiveStockLot = StockLotBase & Readonly<{ status: ActiveStockStatus; endedAt: null }>;
+type ClosedStockLot = StockLotBase & Readonly<{ status: 'closed'; endedAt: Instant }>;
+type VoidedStockLot = StockLotBase & Readonly<{ status: 'voided'; endedAt: Instant }>;
+
+export type StockLot = ActiveStockLot | ClosedStockLot | VoidedStockLot;
+
+// プロパティの型的には正しいが、ドメインの不変条件が未検証の状態
+export type UncheckedStockLot = StockLotBase &
   Readonly<{
-    status: ActiveStockStatus;
-    endedAt: null;
+    status: StockStatus;
+    endedAt: Instant | null;
   }>;
-
-type EndedStockLot = StockLotBase &
-  Readonly<{
-    status: 'closed' | 'voided';
-    endedAt: Instant;
-  }>;
-
-type ClosedStockLot = EndedStockLot & {
-  readonly status: 'closed';
-};
-
-type VoidedStockLot = EndedStockLot & {
-  readonly status: 'voided';
-};
-
-export type StockLot = ActiveStockLot | EndedStockLot;
 
 export type CreateLotInput = Readonly<{
   id: StockLotId;
@@ -71,6 +62,7 @@ export const create = (input: CreateLotInput, occurredAt: Instant): ActiveStockL
   return checked({
     ...input,
     endedAt: null,
+    version: 1,
     createdAt: occurredAt,
     updatedAt: occurredAt,
   });
@@ -158,19 +150,25 @@ export const move = (lot: StockLot, input: MoveInput, occurredAt: Instant): Stoc
 };
 
 export type SplitLotInput = Readonly<{
-  source: {
-    status: ActiveStockStatus;
-    quantityText: string;
-  };
-  child: {
-    id: StockLotId;
-    status: ActiveStockStatus;
-    quantityText: string;
-    location: Location;
-    expiresOn: CalendarDate | null;
-    expiryType: ExpiryType | null;
-    expirySource: ExpirySource;
-  };
+  source:
+    | Readonly<{
+        status: ActiveStockStatus;
+        quantityText: string;
+      }>
+    | Readonly<{
+        status: 'closed';
+      }>;
+  children: readonly [SplitChildInput, ...SplitChildInput[]];
+}>;
+
+export type SplitChildInput = Readonly<{
+  id: StockLotId;
+  status: ActiveStockStatus;
+  quantityText: string;
+  location: Location;
+  expiresOn: CalendarDate | null;
+  expiryType: ExpiryType | null;
+  expirySource: ExpirySource;
 }>;
 
 export const split = (
@@ -178,38 +176,46 @@ export const split = (
   input: SplitLotInput,
   occurredAt: Instant,
 ): {
-  remaining: ActiveStockLot;
-  extracted: ActiveStockLot;
+  remaining: ActiveStockLot | ClosedStockLot;
+  extracted: ActiveStockLot[];
 } => {
   validateTransition('split', lot.status, input.source.status);
-  if (input.child.id === lot.id)
-    throw new InvariantViolationError(lot.id, 'split child must have a different ID.');
+  if (input.children.length === 0)
+    throw new InvariantViolationError(lot.id, 'split must have at least one child.');
+  if (input.children.length + 1 !== new Set([lot.id, ...input.children.map(({ id }) => id)]).size) {
+    throw new InvariantViolationError(lot.id, 'split lot IDs must be unique.');
+  }
+  const remaining =
+    input.source.status === 'closed'
+      ? checkedUpdate(lot, {
+          ...lot,
+          status: 'closed' as const,
+          quantityText: '0',
+          endedAt: occurredAt,
+          updatedAt: occurredAt,
+        })
+      : checkedUpdate(lot, {
+          ...lot,
+          status: input.source.status,
+          quantityText: input.source.quantityText,
+          endedAt: null,
+          updatedAt: occurredAt,
+        });
 
-  const remaining = checkedUpdate(lot, {
-    ...lot,
-    status: input.source.status,
-    quantityText: input.source.quantityText,
-    updatedAt: occurredAt,
-  });
-
-  const extracted = create(
-    {
-      id: input.child.id,
-      foodName: lot.foodName,
-      category: lot.category,
-      location: input.child.location,
-      status: input.child.status,
-      quantityText: input.child.quantityText,
-      expiresOn: input.child.expiresOn,
-      expiryType: input.child.expiryType,
-      expirySource: input.child.expirySource,
-      purchaseItemId: lot.purchaseItemId,
-      memo: lot.memo,
-    },
-    occurredAt,
+  const extracted = input.children.map((child) =>
+    create(
+      {
+        ...child,
+        foodName: lot.foodName,
+        category: lot.category,
+        purchaseItemId: lot.purchaseItemId,
+        memo: lot.memo,
+      },
+      occurredAt,
+    ),
   );
 
-  return { remaining: remaining, extracted: extracted };
+  return { remaining, extracted };
 };
 
 const voidLot = (lot: StockLot, occurredAt: Instant): VoidedStockLot => {
@@ -224,6 +230,33 @@ const voidLot = (lot: StockLot, occurredAt: Instant): VoidedStockLot => {
 
 export { voidLot as void };
 
+export const revert = (
+  current: StockLot,
+  previousSnapShot: StockLotSnapshot | null,
+  occurredAt: Instant,
+): StockLot => {
+  // create の取り消しは voided に遷移させる
+  if (previousSnapShot === null) {
+    return checkedUpdate(current, {
+      ...current,
+      status: 'voided',
+      endedAt: occurredAt,
+      updatedAt: occurredAt,
+    });
+  }
+
+  // それ以外の取り消しは beforeState を復元しつつ、updatedAt と version だけ進める
+  const restoreTarget = fromSnapshot(previousSnapShot);
+  if (restoreTarget.id !== current.id) {
+    throw new Error('Snapshot lot ID mismatch');
+  }
+
+  return checkedUpdate(current, {
+    ...restoreTarget,
+    updatedAt: occurredAt,
+  });
+};
+
 export class InvariantViolationError extends Error {
   constructor(lotId: string, message: string) {
     super(`StockLot ${lotId}: ${message}`);
@@ -233,7 +266,7 @@ export class InvariantViolationError extends Error {
 const isActive = (status: StockStatus): boolean =>
   (ACTIVE_STATUSES as readonly string[]).includes(status);
 
-export function assertInvariants(lot: StockLotBase): asserts lot is StockLot {
+export function assertInvariants(lot: UncheckedStockLot): asserts lot is StockLot {
   const fail = (message: string): never => {
     throw new InvariantViolationError(lot.id, message);
   };
@@ -241,14 +274,16 @@ export function assertInvariants(lot: StockLotBase): asserts lot is StockLot {
     fail('endedAt must be null when status is active.');
   if (!isActive(lot.status) && lot.endedAt === null)
     fail('endedAt must be set when status is ended');
+  if (!Number.isSafeInteger(lot.version) || lot.version < 1)
+    fail('version must be a positive safe integer.');
   if (lot.id.trim() === '') fail('id must not be empty.');
   if (lot.foodName.trim() === '') fail('foodName must not be empty.');
   if (lot.quantityText.trim() === '') fail('quantityText must not be empty.');
   if (lot.status === 'closed' && lot.quantityText !== '0')
     fail('when status is closed, quantityText must be "0"');
-  if (isAfter(lot.createdAt, lot.updatedAt)) fail('createdAt < updatedAt required.');
+  if (isAfter(lot.createdAt, lot.updatedAt)) fail('updatedAt must not be before createdAt.');
   if (lot.endedAt !== null && isAfter(lot.createdAt, lot.endedAt))
-    fail('createdAt < endedAt required.');
+    fail('endedAt must not be before createdAt');
   if (lot.endedAt !== null && isAfter(lot.endedAt, lot.updatedAt))
     fail('endedAt must not be after updatedAt.');
   if ((lot.expiryType === null) !== (lot.expiresOn === null))
@@ -257,51 +292,28 @@ export function assertInvariants(lot: StockLotBase): asserts lot is StockLot {
     fail('when expirySource is user_input, expiresOn must not be null.');
 }
 
-const checked = <T extends StockLotBase>(lot: T): T & StockLot => {
+const checked = <T extends StockLot>(lot: T): T => {
   assertInvariants(lot);
   return lot;
 };
+type WithoutVersion<T> = T extends unknown ? Omit<T, 'version'> : never;
+type StockLotUpdate = WithoutVersion<StockLot>;
 
-const checkedUpdate = <T extends StockLotBase>(previous: StockLot, next: T): T & StockLot => {
-  if (isAfter(previous.updatedAt, next.updatedAt))
-    throw new InvariantViolationError(previous.id, 'updatedAt must not move backwards.');
-  return checked(next);
+const checkedUpdate = <T extends StockLotUpdate>(
+  current: StockLot,
+  next: T,
+): T & { readonly version: number } => {
+  if (isAfter(current.updatedAt, next.updatedAt)) {
+    throw new InvariantViolationError(current.id, 'updatedAt must not move backwards.');
+  }
+
+  const candidate = {
+    ...next,
+    version: current.version + 1,
+  };
+  assertInvariants(candidate);
+  return candidate;
 };
-
-export const toSnapshot = (lot: StockLot): StockLotSnapshot => ({
-  id: lot.id,
-  foodName: lot.foodName,
-  category: lot.category,
-  location: lot.location,
-  status: lot.status,
-  quantityText: lot.quantityText,
-  expiresOn: lot.expiresOn !== null ? lot.expiresOn.toString() : null,
-  expiryType: lot.expiryType,
-  expirySource: lot.expirySource,
-  purchaseItemId: lot.purchaseItemId,
-  memo: lot.memo,
-  endedAt: lot.endedAt !== null ? lot.endedAt.toString() : null,
-  createdAt: lot.createdAt.toString(),
-  updatedAt: lot.updatedAt.toString(),
-});
-
-export const fromSnapshot = (s: StockLotSnapshot): StockLot =>
-  checked({
-    id: s.id as StockLotId,
-    foodName: s.foodName,
-    category: s.category,
-    location: s.location,
-    status: s.status,
-    quantityText: s.quantityText,
-    expiresOn: s.expiresOn === null ? null : parseCalendarDate(s.expiresOn),
-    expiryType: s.expiryType,
-    expirySource: s.expirySource,
-    purchaseItemId: s.purchaseItemId,
-    memo: s.memo,
-    endedAt: s.endedAt === null ? null : parseInstant(s.endedAt),
-    createdAt: parseInstant(s.createdAt),
-    updatedAt: parseInstant(s.updatedAt),
-  });
 
 export class StockLotNotFoundError extends Error {
   constructor(lotId: string) {
