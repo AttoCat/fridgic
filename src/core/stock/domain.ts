@@ -31,9 +31,9 @@ export type StockLotBase = Readonly<{
   updatedAt: Instant;
 }>;
 
-type ActiveStockLot = StockLotBase & Readonly<{ status: ActiveStockStatus; endedAt: null }>;
-type ClosedStockLot = StockLotBase & Readonly<{ status: 'closed'; endedAt: Instant }>;
-type VoidedStockLot = StockLotBase & Readonly<{ status: 'voided'; endedAt: Instant }>;
+export type ActiveStockLot = StockLotBase & Readonly<{ status: ActiveStockStatus; endedAt: null }>;
+export type ClosedStockLot = StockLotBase & Readonly<{ status: 'closed'; endedAt: Instant }>;
+export type VoidedStockLot = StockLotBase & Readonly<{ status: 'voided'; endedAt: Instant }>;
 
 export type StockLot = ActiveStockLot | ClosedStockLot | VoidedStockLot;
 
