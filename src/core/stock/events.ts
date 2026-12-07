@@ -1,6 +1,7 @@
 import { idSchema, type Id } from '@lib/id';
 import { z } from 'zod';
-import { OperationIdSchema, type OperationId } from '../operations/domain';
+import { type OperationId } from '../operations/domain';
+import { OperationIdSchema } from '../operations/snapshot';
 import { ADJUST_REASONS, DISCARD_REASONS, type EventType } from './constants';
 import type { ActiveStockLot, StockLot } from './domain';
 import { StockLotIdSchema, StockLotSnapshot, toSnapshot } from './snapshot';
