@@ -1,9 +1,8 @@
 import { parseCalendarDate, parseInstant } from '@lib/clock';
 import { stockLots } from '@schema';
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createDb } from 'void/db';
 import type { Database } from '../../infrastructure/db';
+import { createTestDb, type TestDb } from '../../infrastructure/db.test-helpers';
 import { InvariantViolationError, StockLotNotFoundError, type StockLotId } from './domain';
 import { findLotById, findLotsByIds, getLotById, listKnownFoodNames } from './queries';
 
@@ -27,16 +26,16 @@ const row: Row = {
   updatedAt: '2026-11-19T15:30:00Z',
 };
 
-const connections: DatabaseSync[] = [];
+const testDbs: TestDb[] = [];
 
 afterEach(() => {
-  for (const connection of connections.splice(0)) connection.close();
+  for (const testDb of testDbs.splice(0)) testDb.close();
 });
 
-// Execute Drizzle's generated SQL in SQLite through the D1 read interface.
 const databaseReturning = (rows: Row[]): Database => {
-  const connection = new DatabaseSync(':memory:');
-  connections.push(connection);
+  const testDb = createTestDb();
+  testDbs.push(testDb);
+  const { connection, db } = testDb;
   connection.exec(`CREATE TABLE stock_lots (
     id TEXT PRIMARY KEY, food_name TEXT NOT NULL, category TEXT NOT NULL,
     location TEXT NOT NULL, status TEXT NOT NULL, quantity_text TEXT NOT NULL,
@@ -66,18 +65,7 @@ const databaseReturning = (rows: Row[]): Database => {
       row.updatedAt,
     );
   }
-  const session = {
-    prepare: (sql: string) => ({
-      bind: (...params: SQLInputValue[]) => ({
-        raw: async () => {
-          const statement = connection.prepare(sql);
-          statement.setReturnArrays(true);
-          return statement.all(...params);
-        },
-      }),
-    }),
-  };
-  return createDb({ withSession: () => session } as unknown as D1Database);
+  return db;
 };
 
 const id = row.id as StockLotId;
@@ -121,7 +109,7 @@ describe('findLotById', () => {
 
   it('DBに不明なステータスが入っていた場合は拒否する', async () => {
     await expect(
-      findLotById(databaseReturning([{ ...row, status: 'unknown' }]), id),
+      findLotById(databaseReturning([{ ...row, status: 'unknown' as Row['status'] }]), id),
     ).rejects.toThrow();
   });
 
