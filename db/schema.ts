@@ -9,4 +9,5 @@ export const messages = sqliteTable('messages', {
     .default(sql`(datetime('now'))`),
 });
 
+export * from './schema/operation';
 export * from './schema/stock';
