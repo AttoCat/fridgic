@@ -1,17 +1,24 @@
 import { integer, sqliteTable, text, uniqueIndex } from 'void/schema-d1';
-import { EVENT_TYPES } from '../../src/core/stock/constants';
+import {
+  CATEGORIES,
+  EVENT_TYPES,
+  EXPIRY_SOURCES,
+  EXPIRY_TYPES,
+  LOCATIONS,
+  STATUSES,
+} from '../../src/core/stock/constants';
 import type { StockLotSnapshot } from '../../src/core/stock/snapshot';
 
 export const stockLots = sqliteTable('stock_lots', {
   id: text('id').primaryKey(),
   foodName: text('food_name').notNull(),
-  category: text('category').notNull(),
-  location: text('location').notNull(),
-  status: text('status').notNull(),
+  category: text('category', { enum: CATEGORIES }).notNull(),
+  location: text('location', { enum: LOCATIONS }).notNull(),
+  status: text('status', { enum: STATUSES }).notNull(),
   quantityText: text('quantity_text').notNull(),
   expiresOn: text('expires_on'),
-  expiryType: text('expiry_type'),
-  expirySource: text('expiry_source').notNull(),
+  expiryType: text('expiry_type', { enum: EXPIRY_TYPES }),
+  expirySource: text('expiry_source', { enum: EXPIRY_SOURCES }).notNull(),
   purchaseItemId: text('purchase_item_id'),
   memo: text('memo'),
   version: integer('version').notNull().default(1),
@@ -36,5 +43,8 @@ export const stockEvents = sqliteTable(
     revertedAt: text('reverted_at'),
     createdAt: text('created_at').notNull(),
   },
-  (table) => [uniqueIndex('stock_events_lot_version_unique').on(table.lotId, table.lotVersion)],
+  (table) => [
+    uniqueIndex('stock_events_lot_version_unique').on(table.lotId, table.lotVersion),
+    uniqueIndex('stock_events_revert_of_event_id_unique').on(table.revertOfEventId),
+  ],
 );
