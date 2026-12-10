@@ -11,7 +11,7 @@ const targetOperationId = OperationIdSchema.parse('op-target');
 
 const normalOperation: Operation = Object.freeze({
   id: operationId,
-  kind: 'consume_lot',
+  kind: 'consume_stock',
   source: 'web',
   idempotencyKey: 'idem-1',
   summary: 'りんごを半分消費',
@@ -37,7 +37,7 @@ const undoOperation: Operation = Object.freeze({
 
 const normalSnapshot = OperationSnapshotSchema.parse({
   id: 'op-1',
-  kind: 'consume_lot',
+  kind: 'consume_stock',
   source: 'web',
   idempotencyKey: 'idem-1',
   summary: 'りんごを半分消費',
