@@ -9,7 +9,6 @@ import {
   Location,
   StockStatus,
 } from './constants';
-import { StockLotSnapshot, fromSnapshot } from './snapshot';
 import { validateTransition } from './transition';
 
 export type StockLotId = Id<'StockLot'>;
@@ -67,7 +66,7 @@ export const create = (input: CreateLotInput, occurredAt: Instant): ActiveStockL
     updatedAt: occurredAt,
   });
 };
-export type ConsumeInput =
+export type ConsumeLotInput =
   | Readonly<{
       status: 'closed';
     }>
@@ -76,7 +75,7 @@ export type ConsumeInput =
       status: ActiveStockStatus;
     }>;
 
-export const consume = (lot: StockLot, input: ConsumeInput, occurredAt: Instant): StockLot => {
+export const consume = (lot: StockLot, input: ConsumeLotInput, occurredAt: Instant): StockLot => {
   validateTransition('consume', lot.status, input.status);
   if (input.status === 'closed') {
     return checkedUpdate(lot, {
@@ -107,7 +106,7 @@ export const discard = (lot: StockLot, occurredAt: Instant): ClosedStockLot => {
   });
 };
 
-type AdjustInput =
+export type AdjustLotInput =
   | Readonly<{
       status: ActiveStockStatus;
       quantityText: string;
@@ -116,7 +115,7 @@ type AdjustInput =
       status: 'closed';
     }>;
 
-export const adjust = (lot: StockLot, input: AdjustInput, occurredAt: Instant): StockLot => {
+export const adjust = (lot: StockLot, input: AdjustLotInput, occurredAt: Instant): StockLot => {
   validateTransition('adjust', lot.status, input.status);
   if (input.status === 'closed') {
     return checkedUpdate(lot, {
@@ -136,11 +135,11 @@ export const adjust = (lot: StockLot, input: AdjustInput, occurredAt: Instant): 
   });
 };
 
-export type MoveInput = Readonly<{
+export type MoveLotInput = Readonly<{
   location: Location;
 }>;
 
-export const move = (lot: StockLot, input: MoveInput, occurredAt: Instant): StockLot => {
+export const move = (lot: StockLot, input: MoveLotInput, occurredAt: Instant): StockLot => {
   validateTransition('move', lot.status, lot.status);
   return checkedUpdate(lot, {
     ...lot,
@@ -158,10 +157,10 @@ export type SplitLotInput = Readonly<{
     | Readonly<{
         status: 'closed';
       }>;
-  children: readonly [SplitChildInput, ...SplitChildInput[]];
+  children: readonly [SplitLotChildInput, ...SplitLotChildInput[]];
 }>;
 
-export type SplitChildInput = Readonly<{
+export type SplitLotChildInput = Readonly<{
   id: StockLotId;
   status: ActiveStockStatus;
   quantityText: string;
@@ -232,11 +231,11 @@ export { voidLot as void };
 
 export const revert = (
   current: StockLot,
-  previousSnapShot: StockLotSnapshot | null,
+  previous: StockLot | null,
   occurredAt: Instant,
 ): StockLot => {
   // create の取り消しは voided に遷移させる
-  if (previousSnapShot === null) {
+  if (previous === null) {
     return checkedUpdate(current, {
       ...current,
       status: 'voided',
@@ -245,14 +244,13 @@ export const revert = (
     });
   }
 
-  // それ以外の取り消しは beforeState を復元しつつ、updatedAt と version だけ進める
-  const restoreTarget = fromSnapshot(previousSnapShot);
-  if (restoreTarget.id !== current.id) {
-    throw new Error('Snapshot lot ID mismatch');
+  // それ以外の取り消しは previous の状態を復元しつつ、updatedAt と version だけ進める
+  if (previous.id !== current.id) {
+    throw new Error('Lot ID mismatch');
   }
 
   return checkedUpdate(current, {
-    ...restoreTarget,
+    ...previous,
     updatedAt: occurredAt,
   });
 };

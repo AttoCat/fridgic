@@ -430,7 +430,7 @@ describe('revert', () => {
     });
   });
   it('変更操作を取り消すと、状態が巻き戻る', () => {
-    expect(Lot.revert(closedLot, toSnapshot(activeLot), occurredAt)).toEqual({
+    expect(Lot.revert(closedLot, activeLot, occurredAt)).toEqual({
       ...activeLot,
       version: 4,
       updatedAt: occurredAt,
@@ -438,17 +438,11 @@ describe('revert', () => {
   });
   it('別ロットIDを持つLotには戻せない', () => {
     expect(() => {
-      Lot.revert(
-        closedLot,
-        toSnapshot({ ...activeLot, id: 'other-id' as Lot.StockLotId }),
-        occurredAt,
-      );
-    }).toThrow('Snapshot lot ID mismatch');
+      Lot.revert(closedLot, { ...activeLot, id: 'other-id' as Lot.StockLotId }, occurredAt);
+    }).toThrow('Lot ID mismatch');
   });
   it('前回の更新より古い操作時刻は拒否する', () => {
-    expect(() => Lot.revert(closedLot, toSnapshot(activeLot), createdAt)).toThrow(
-      Lot.InvariantViolationError,
-    );
+    expect(() => Lot.revert(closedLot, activeLot, createdAt)).toThrow(Lot.InvariantViolationError);
   });
 });
 
