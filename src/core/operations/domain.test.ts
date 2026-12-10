@@ -19,7 +19,7 @@ const targetOperationId = OperationIdSchema.parse('op-target');
 
 const baseInput: CreateOperationInput = Object.freeze({
   id: operationId,
-  kind: 'consume_lot',
+  kind: 'consume_stock',
   source: 'web',
   idempotencyKey: 'idem-1',
   summary: 'りんごを半分消費',
