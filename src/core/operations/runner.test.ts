@@ -101,7 +101,7 @@ describe('runOperation', () => {
         idempotencyKey: 'idem-1',
         requestHash: 'hash-1',
       },
-      'create_lot',
+      'create_stock',
       (scope) => ({
         summary: 'りんごを追加',
         statements: [
@@ -133,7 +133,7 @@ describe('runOperation', () => {
     expect(savedOperations).toEqual([
       {
         id: outcome.operationId,
-        kind: 'create_lot',
+        kind: 'create_stock',
         source: 'web',
         idempotencyKey: 'idem-1',
         summary: 'りんごを追加',
@@ -175,7 +175,7 @@ describe('runOperation', () => {
           idempotencyKey: 'idem-rollback',
           requestHash: 'hash-1',
         },
-        'create_lot',
+        'create_stock',
         (scope) => ({
           summary: 'ロールバック確認',
           statements: [
@@ -233,7 +233,7 @@ describe('runOperation', () => {
           idempotencyKey: 'idem-build-error',
           requestHash: 'hash-1',
         },
-        'create_lot',
+        'create_stock',
         () => {
           throw new Error('build failed');
         },
@@ -254,7 +254,7 @@ describe('runOperation', () => {
       requestHash: 'hash-same',
     };
 
-    const first = await runOperation(ctx, 'create_lot', () => ({
+    const first = await runOperation(ctx, 'create_stock', () => ({
       summary: 'りんごを追加',
       statements: [db.insert(stockLots).values(baseLotSnapshot)],
       result: { lotId: baseLotSnapshot.id },
@@ -266,7 +266,7 @@ describe('runOperation', () => {
       statements: [],
       result: { lotId: 'lot-2' },
     }));
-    const second = await runOperation(ctx, 'create_lot', secondBuild);
+    const second = await runOperation(ctx, 'create_stock', secondBuild);
 
     expect(second).toEqual({
       status: 'replayed',
@@ -288,7 +288,7 @@ describe('runOperation', () => {
         idempotencyKey: 'idem-conflict',
         requestHash: 'hash-1',
       },
-      'create_lot',
+      'create_stock',
       () => ({
         summary: '初回',
         statements: [],
@@ -311,7 +311,7 @@ describe('runOperation', () => {
           idempotencyKey: 'idem-conflict',
           requestHash: 'hash-2',
         },
-        'create_lot',
+        'create_stock',
         secondBuild,
       ),
     ).rejects.toThrow(IdempotencyConflictError);
@@ -331,12 +331,12 @@ describe('runOperation', () => {
         idempotencyKey: 'idem-race-replay',
         requestHash: 'hash-same',
       },
-      'create_lot',
+      'create_stock',
       async () => {
         // 事前チェック通過後〜executeBatch実行前に別リクエストが先行コミットした状況を再現
         await db.insert(operations).values({
           id: racedOperationId,
-          kind: 'create_lot',
+          kind: 'create_stock',
           source: 'web',
           idempotencyKey: 'idem-race-replay',
           summary: '先行リクエスト',
@@ -417,11 +417,11 @@ describe('runOperation', () => {
           idempotencyKey: 'idem-race-conflict',
           requestHash: 'hash-2',
         },
-        'create_lot',
+        'create_stock',
         async () => {
           await db.insert(operations).values({
             id: racedOperationId,
-            kind: 'create_lot',
+            kind: 'create_stock',
             source: 'web',
             idempotencyKey: 'idem-race-conflict',
             summary: '先行リクエスト',
@@ -492,7 +492,7 @@ describe('runOperation', () => {
         idempotencyKey: 'idem-kind-conflict',
         requestHash: 'hash-same',
       },
-      'consume_lot',
+      'consume_stock',
       () => ({
         summary: '消費',
         statements: [],
@@ -515,7 +515,7 @@ describe('runOperation', () => {
           idempotencyKey: 'idem-kind-conflict',
           requestHash: 'hash-same',
         },
-        'discard_lot',
+        'discard_stock',
         secondBuild,
       ),
     ).rejects.toThrow(IdempotencyConflictError);
@@ -570,17 +570,17 @@ describe('runOperation', () => {
   it.each([
     {
       label: 'idempotencyKeyが空白のみ',
-      kind: 'create_lot' as const,
+      kind: 'create_stock' as const,
       patch: { idempotencyKey: '   ' },
     },
     {
       label: 'requestHashが空白のみ',
-      kind: 'create_lot' as const,
+      kind: 'create_stock' as const,
       patch: { requestHash: '   ' },
     },
     {
       label: 'undo以外でrevertOfOperationIdがある',
-      kind: 'create_lot' as const,
+      kind: 'create_stock' as const,
       patch: { revertOfOperationId: OperationIdSchema.parse('op-target') },
     },
     {
@@ -632,7 +632,7 @@ describe('runOperation', () => {
           idempotencyKey: 'idem-empty-summary',
           requestHash: 'hash-1',
         },
-        'create_lot',
+        'create_stock',
         () => ({
           summary: '   ',
           statements: [db.insert(stockLots).values(baseLotSnapshot)],
