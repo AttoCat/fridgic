@@ -32,27 +32,6 @@ export type OperationResult<T> =
   | Readonly<{ status: 'executed'; operationId: OperationId; result: T }>
   | Readonly<{ status: 'replayed'; operationId: OperationId }>;
 
-const isOperationUniqueError = (err: unknown): boolean => {
-  const visited = new Set<unknown>();
-  let current: unknown = err;
-
-  while (current !== null && current !== undefined && !visited.has(current)) {
-    visited.add(current);
-    if (
-      typeof current === 'object' &&
-      'message' in current &&
-      typeof current.message === 'string' &&
-      (current.message.includes('UNIQUE constraint failed: operations.idempotency_key') ||
-        current.message.includes('UNIQUE constraint failed: operations.revert_of_operation_id'))
-    ) {
-      return true;
-    }
-    current = typeof current === 'object' && 'cause' in current ? current.cause : undefined;
-  }
-
-  return false;
-};
-
 const assertOperationContext = (kind: OperationKind, ctx: OperationContext) => {
   const fail = (message: string): never => {
     throw new InvariantViolationError('(pending)', message);
@@ -118,9 +97,10 @@ export const runOperation = async <T>(
     operationId: generateId<'OperationId'>(),
     now: ctx.clock.now(),
   };
-  const plan = await build(scope);
 
   try {
+    const plan = await build(scope);
+
     await executeBatch(ctx.db, [
       insertOperation(
         ctx.db,
@@ -137,21 +117,20 @@ export const runOperation = async <T>(
       ),
       ...plan.statements,
     ]);
+
+    return {
+      status: 'executed',
+      operationId: scope.operationId,
+      result: plan.result,
+    };
   } catch (err) {
-    if (isOperationUniqueError(err)) {
-      const raced = await findOperationByIdempotencyKey(ctx.db, ctx.idempotencyKey);
-      if (raced) {
-        return resolveExistingOperation<T>(raced, identity);
-      }
+    const raced = await findOperationByIdempotencyKey(ctx.db, ctx.idempotencyKey);
+
+    if (raced) {
+      return resolveExistingOperation<T>(raced, identity);
     }
     throw err;
   }
-
-  return {
-    status: 'executed',
-    operationId: scope.operationId,
-    result: plan.result,
-  };
 };
 
 export class IdempotencyConflictError extends Error {
