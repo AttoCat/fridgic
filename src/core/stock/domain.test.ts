@@ -166,10 +166,25 @@ describe('adjust', () => {
     });
   });
 
-  it.each(endedLots)('$status は棚卸しで再開・再終了できない', (lot) => {
-    expect(() => Lot.adjust(lot, { status: 'full', quantityText: '1個' }, occurredAt)).toThrow(
+  it.each(ACTIVE_STATUSES)('棚卸しでclosedから%sに再開できる', (status) => {
+    const reopenedAt = parseInstant('2026-11-19T17:30:00Z');
+    expect(Lot.adjust(closedLot, { status, quantityText: '1個' }, reopenedAt)).toEqual({
+      ...closedLot,
+      status,
+      quantityText: '1個',
+      endedAt: null,
+      version: closedLot.version + 1,
+      updatedAt: reopenedAt,
+    });
+  });
+
+  it.each(ACTIVE_STATUSES)('無効化済みロットは棚卸しで%sに再開できない', (status) => {
+    expect(() => Lot.adjust(voidedLot, { status, quantityText: '1個' }, occurredAt)).toThrow(
       InvalidTransitionError,
     );
+  });
+
+  it.each(endedLots)('$status は棚卸しで再終了できない', (lot) => {
     expect(() => Lot.adjust(lot, { status: 'closed' }, occurredAt)).toThrow(InvalidTransitionError);
   });
 });

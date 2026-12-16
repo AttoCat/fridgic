@@ -17,6 +17,7 @@ const ADJUSTABLE: Table = {
   full: ANY_ACTIVE_OR_END,
   half: ANY_ACTIVE_OR_END,
   low: ANY_ACTIVE_OR_END,
+  closed: ACTIVE_STATUSES,
 };
 
 const ALLOWED_TRANSITION: Record<TransitionEvent, Table> = {

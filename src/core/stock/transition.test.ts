@@ -9,10 +9,25 @@ describe('終了状態への遷移', () => {
     }
   });
 
-  it.each(ENDED_STATUSES)('%s から通常操作で在庫を再開できない', (status) => {
-    for (const event of ['consume', 'discard', 'adjust'] as const) {
+  it.each(ENDED_STATUSES)('%s から消費・廃棄で在庫を再開できない', (status) => {
+    for (const event of ['consume', 'discard'] as const) {
       expect(() => validateTransition(event, status, 'full')).toThrow(InvalidTransitionError);
     }
+  });
+
+  it.each(ACTIVE_STATUSES)('棚卸しでclosedから%sに再開できる', (status) => {
+    expect(() => validateTransition('adjust', 'closed', status)).not.toThrow();
+  });
+
+  it.each([...ACTIVE_STATUSES, 'closed'] as const)(
+    '無効化済みロットは棚卸しで%sにできない',
+    (status) => {
+      expect(() => validateTransition('adjust', 'voided', status)).toThrow(InvalidTransitionError);
+    },
+  );
+
+  it('棚卸しでclosedを再終了できない', () => {
+    expect(() => validateTransition('adjust', 'closed', 'closed')).toThrow(InvalidTransitionError);
   });
 
   it('終了したロットを誤登録として無効化できる', () => {
