@@ -64,6 +64,227 @@ const activeSnapshot = StockLotSnapshot.parse({
   updatedAt: '2026-11-19T15:30:00Z',
 });
 
+describe('create', () => {
+  it('作成・更新時刻を設定し、有効なロットを作成する', () => {
+    expect(Lot.create(activeLot, occurredAt)).toEqual({
+      ...activeLot,
+      createdAt: occurredAt,
+      version: 1,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it.each(['foodName', 'quantityText'] as const)('%s が空白のみの場合は拒否する', (field) => {
+    expect(() => Lot.create({ ...activeLot, [field]: '  ' }, occurredAt)).toThrow(
+      Lot.InvariantViolationError,
+    );
+  });
+});
+
+describe('edit', () => {
+  it('指定したメタデータだけを更新し、その他の情報を保持してversionを進める', () => {
+    const newExpiry = parseCalendarDate('2026-11-25');
+    expect(
+      Lot.edit(
+        activeLot,
+        {
+          foodName: '王林りんご',
+          category: 'other',
+          expiresOn: newExpiry,
+          expiryType: 'best_before',
+          expirySource: 'user_input',
+          memo: '甘め',
+        },
+        occurredAt,
+      ),
+    ).toEqual({
+      ...activeLot,
+      foodName: '王林りんご',
+      category: 'other',
+      expiresOn: newExpiry,
+      expiryType: 'best_before',
+      expirySource: 'user_input',
+      memo: '甘め',
+      version: 2,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it('一部フィールドのみ指定でき、undefinedプロパティで既存値を消さない', () => {
+    expect(Lot.edit(activeLot, { foodName: '青りんご', memo: undefined }, occurredAt)).toEqual({
+      ...activeLot,
+      foodName: '青りんご',
+      memo: activeLot.memo,
+      version: 2,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it('nullableフィールド（memo・期限）を明示的にnullへクリアできる', () => {
+    expect(
+      Lot.edit(
+        activeLot,
+        {
+          expiresOn: null,
+          expiryType: null,
+          expirySource: 'estimated',
+          memo: null,
+        },
+        occurredAt,
+      ),
+    ).toEqual({
+      ...activeLot,
+      expiresOn: null,
+      expiryType: null,
+      expirySource: 'estimated',
+      memo: null,
+      version: 2,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it('closed済みロットのメタデータも状態や終了時刻を保ったまま編集できる', () => {
+    const editedAt = parseInstant('2026-11-19T17:30:00Z');
+    expect(Lot.edit(closedLot, { foodName: 'ふじりんご', memo: '使い切りメモ' }, editedAt)).toEqual(
+      {
+        ...closedLot,
+        foodName: 'ふじりんご',
+        memo: '使い切りメモ',
+        version: 4,
+        updatedAt: editedAt,
+      },
+    );
+  });
+
+  it('voidedロットは編集できない', () => {
+    expect(() => Lot.edit(voidedLot, { foodName: '別名' }, occurredAt)).toThrow(
+      InvalidTransitionError,
+    );
+  });
+
+  it.each([
+    ['空オブジェクト', {}],
+    ['全フィールドがundefined', { foodName: undefined, memo: undefined }],
+    ['編集対象外のキーのみ', { location: 'freezer' } as unknown as Lot.EditLotInput],
+  ] as const)('変更対象が指定されていない場合（%s）は拒否する', (_, input) => {
+    expect(() => Lot.edit(activeLot, input, occurredAt)).toThrow(Lot.InvariantViolationError);
+  });
+
+  it.each([
+    ['空白のみのfoodName', { foodName: '   ' }],
+    ['expiresOnだけnull', { expiresOn: null }],
+    ['expiryTypeだけnull', { expiryType: null }],
+    [
+      'user_inputなのに期限をnullにする',
+      { expirySource: 'user_input' as const, expiresOn: null, expiryType: null },
+    ],
+  ] as const)('不変条件に違反する編集（%s）は拒否する', (_, input) => {
+    expect(() => Lot.edit(activeLot, input, occurredAt)).toThrow(Lot.InvariantViolationError);
+  });
+});
+
+describe('edit', () => {
+  it('指定したメタデータだけを更新し、その他の情報を保持してversionを進める', () => {
+    const newExpiry = parseCalendarDate('2026-11-25');
+    expect(
+      Lot.edit(
+        activeLot,
+        {
+          foodName: '王林りんご',
+          category: 'other',
+          expiresOn: newExpiry,
+          expiryType: 'best_before',
+          expirySource: 'user_input',
+          memo: '甘め',
+        },
+        occurredAt,
+      ),
+    ).toEqual({
+      ...activeLot,
+      foodName: '王林りんご',
+      category: 'other',
+      expiresOn: newExpiry,
+      expiryType: 'best_before',
+      expirySource: 'user_input',
+      memo: '甘め',
+      version: 2,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it('一部フィールドのみ指定でき、undefinedプロパティで既存値を消さない', () => {
+    expect(Lot.edit(activeLot, { foodName: '青りんご', memo: undefined }, occurredAt)).toEqual({
+      ...activeLot,
+      foodName: '青りんご',
+      memo: activeLot.memo,
+      version: 2,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it('nullableフィールド（memo・期限）を明示的にnullへクリアできる', () => {
+    expect(
+      Lot.edit(
+        activeLot,
+        {
+          expiresOn: null,
+          expiryType: null,
+          expirySource: 'estimated',
+          memo: null,
+        },
+        occurredAt,
+      ),
+    ).toEqual({
+      ...activeLot,
+      expiresOn: null,
+      expiryType: null,
+      expirySource: 'estimated',
+      memo: null,
+      version: 2,
+      updatedAt: occurredAt,
+    });
+  });
+
+  it('closed済みロットのメタデータも状態や終了時刻を保ったまま編集できる', () => {
+    const editedAt = parseInstant('2026-11-19T17:30:00Z');
+    expect(Lot.edit(closedLot, { foodName: 'ふじりんご', memo: '使い切りメモ' }, editedAt)).toEqual(
+      {
+        ...closedLot,
+        foodName: 'ふじりんご',
+        memo: '使い切りメモ',
+        version: 4,
+        updatedAt: editedAt,
+      },
+    );
+  });
+
+  it('voidedロットは編集できない', () => {
+    expect(() => Lot.edit(voidedLot, { foodName: '別名' }, occurredAt)).toThrow(
+      InvalidTransitionError,
+    );
+  });
+
+  it.each([
+    ['空オブジェクト', {}],
+    ['全フィールドがundefined', { foodName: undefined, memo: undefined }],
+    ['編集対象外のキーのみ', { location: 'freezer' } as unknown as Lot.EditLotInput],
+  ] as const)('変更対象が指定されていない場合（%s）は拒否する', (_, input) => {
+    expect(() => Lot.edit(activeLot, input, occurredAt)).toThrow(Lot.InvariantViolationError);
+  });
+
+  it.each([
+    ['空白のみのfoodName', { foodName: '   ' }],
+    ['expiresOnだけnull', { expiresOn: null }],
+    ['expiryTypeだけnull', { expiryType: null }],
+    [
+      'user_inputなのに期限をnullにする',
+      { expirySource: 'user_input' as const, expiresOn: null, expiryType: null },
+    ],
+  ] as const)('不変条件に違反する編集（%s）は拒否する', (_, input) => {
+    expect(() => Lot.edit(activeLot, input, occurredAt)).toThrow(Lot.InvariantViolationError);
+  });
+});
+
 describe('consume', () => {
   it('部分消費すると残量・状態・更新時刻を変更し、その他の情報を保持する', () => {
     expect(Lot.consume(activeLot, { quantityText: '1/2個', status: 'half' }, occurredAt)).toEqual({
@@ -268,6 +489,10 @@ const operations = [
     name: '移動',
     run: (lot: StockLot, at = occurredAt) => Lot.move(lot, { location: 'freezer' }, at),
   },
+  {
+    name: '編集',
+    run: (lot: StockLot, at = occurredAt) => Lot.edit(lot, { foodName: '青りんご' }, at),
+  },
   { name: '無効化', run: (lot: StockLot, at = occurredAt) => Lot.void(lot, at) },
 ];
 
@@ -414,23 +639,6 @@ describe('split', () => {
 
   it.each(endedLots)('$status のロットは分割できない', (lot) => {
     expect(() => Lot.split(lot, splitInput, occurredAt)).toThrow(InvalidTransitionError);
-  });
-});
-
-describe('create', () => {
-  it('作成・更新時刻を設定し、有効なロットを作成する', () => {
-    expect(Lot.create(activeLot, occurredAt)).toEqual({
-      ...activeLot,
-      createdAt: occurredAt,
-      version: 1,
-      updatedAt: occurredAt,
-    });
-  });
-
-  it.each(['foodName', 'quantityText'] as const)('%s が空白のみの場合は拒否する', (field) => {
-    expect(() => Lot.create({ ...activeLot, [field]: '  ' }, occurredAt)).toThrow(
-      Lot.InvariantViolationError,
-    );
   });
 });
 

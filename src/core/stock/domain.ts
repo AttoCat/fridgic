@@ -66,6 +66,35 @@ export const create = (input: CreateLotInput, occurredAt: Instant): ActiveStockL
     updatedAt: occurredAt,
   });
 };
+
+const EDITABLE_KEYS = [
+  'foodName',
+  'category',
+  'expiresOn',
+  'expiryType',
+  'expirySource',
+  'memo',
+] as const satisfies readonly (keyof StockLotBase)[];
+
+export type EditLotInput = Readonly<Partial<Pick<StockLotBase, (typeof EDITABLE_KEYS)[number]>>>;
+
+export const edit = (lot: StockLot, input: EditLotInput, occurredAt: Instant): StockLot => {
+  validateTransition('edit', lot.status, lot.status);
+  if (EDITABLE_KEYS.every((key) => input[key] === undefined)) {
+    throw new InvariantViolationError(lot.id, 'edit must specify at least one field.');
+  }
+  return checkedUpdate(lot, {
+    ...lot,
+    foodName: input.foodName !== undefined ? input.foodName : lot.foodName,
+    category: input.category !== undefined ? input.category : lot.category,
+    expiresOn: input.expiresOn !== undefined ? input.expiresOn : lot.expiresOn,
+    expiryType: input.expiryType !== undefined ? input.expiryType : lot.expiryType,
+    expirySource: input.expirySource !== undefined ? input.expirySource : lot.expirySource,
+    memo: input.memo !== undefined ? input.memo : lot.memo,
+    updatedAt: occurredAt,
+  });
+};
+
 export type ConsumeLotInput =
   | Readonly<{
       status: 'closed';
