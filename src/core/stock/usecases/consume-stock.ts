@@ -1,14 +1,8 @@
 import { createRequestHash } from '@lib/hash';
 import { generateId } from '@lib/id';
 import { runOperation, type OperationResult } from '../../operations/runner';
-import {
-  consume,
-  StockLotNotFoundError,
-  type ConsumeLotInput,
-  type StockLot,
-  type StockLotId,
-} from '../domain';
-import { makeTransitionEvent, type TransitionStockEvent } from '../events';
+import { consume, StockLotNotFoundError, type ConsumeLotInput, type StockLotId } from '../domain';
+import { makeTransitionEvent } from '../events';
 import { findLotsByIds } from '../queries';
 import { insertStockEvent, updateStockLot } from '../statements';
 import {
@@ -29,15 +23,6 @@ export type ConsumeStockCommand = Readonly<{
   note?: string | null;
 }>;
 
-export type ConsumedStockEntry = Readonly<{
-  lot: StockLot;
-  event: TransitionStockEvent;
-}>;
-
-export type ConsumeStockResult = Readonly<{
-  consumed: readonly ConsumedStockEntry[];
-}>;
-
 const toConsumeLotInput = (item: ConsumeStockItem): ConsumeLotInput =>
   item.status === 'closed'
     ? { status: 'closed' }
@@ -46,7 +31,7 @@ const toConsumeLotInput = (item: ConsumeStockItem): ConsumeLotInput =>
 export const consumeStock = async (
   ctx: StockCommandContext,
   command: ConsumeStockCommand,
-): Promise<OperationResult<ConsumeStockResult>> => {
+): Promise<OperationResult> => {
   assertNonEmptyItems(command.items);
   assertUniqueLotIds(command.items);
   const items = command.items.map((item) => ({
@@ -80,7 +65,7 @@ export const consumeStock = async (
       });
 
       return {
-        entry: { lot: next, event },
+        lot: next,
         statements: [
           updateStockLot(ctx.db, next, current.version),
           insertStockEvent(ctx.db, event),
@@ -88,14 +73,12 @@ export const consumeStock = async (
       };
     });
 
-    const consumed = plans.map((plan) => plan.entry);
     return {
       summary: summarizeFoodNames(
-        consumed.map(({ lot }) => lot.foodName),
+        plans.map(({ lot }) => lot.foodName),
         '消費',
       ),
       statements: plans.flatMap((plan) => plan.statements),
-      result: { consumed },
     };
   });
 };

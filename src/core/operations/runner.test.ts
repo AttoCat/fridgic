@@ -1,10 +1,16 @@
 import { getFixedClock, parseInstant } from '@lib/clock';
 import { operations, stockEvents, stockLots } from '@schema';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { eq } from 'void/db';
 import { createTestDb, type TestDb } from '../../infrastructure/db.test-helpers';
 import { StockLotIdSchema, type StockLotSnapshot } from '../stock/snapshot';
-import { InvariantViolationError } from './domain';
-import { IdempotencyConflictError, runOperation } from './runner';
+import { InvariantViolationError, type OperationId } from './domain';
+import {
+  IdempotencyConflictError,
+  OperationNotFoundError,
+  OperationNotRevertibleError,
+  runOperation,
+} from './runner';
 import { OperationIdSchema } from './snapshot';
 
 const now = parseInstant('2026-12-03T15:00:00Z');
@@ -89,6 +95,25 @@ const setupTestDb = () => {
   return testDb;
 };
 
+const seedTargetOperation = async (
+  db: TestDb['db'],
+  id: OperationId,
+  overrides: Partial<typeof operations.$inferInsert> = {},
+) => {
+  await db.insert(operations).values({
+    id,
+    kind: 'create_stock',
+    source: 'web',
+    idempotencyKey: `seed-${id}`,
+    summary: '対象操作',
+    requestHash: `hash-${id}`,
+    createdAt: nowIso,
+    revertedAt: null,
+    revertOfOperationId: null,
+    ...overrides,
+  });
+};
+
 describe('runOperation', () => {
   it('Operation自体とすべてのSQL文を保存する', async () => {
     const { db } = setupTestDb();
@@ -121,13 +146,10 @@ describe('runOperation', () => {
             createdAt: scope.now.toString(),
           }),
         ],
-        result: { lotId: baseLotSnapshot.id },
       }),
     );
 
     expect(outcome.status).toBe('executed');
-    if (outcome.status !== 'executed') throw new Error('Expected executed');
-    expect(outcome.result).toEqual({ lotId: 'lot-1' });
 
     const savedOperations = await db.select().from(operations);
     expect(savedOperations).toEqual([
@@ -210,7 +232,6 @@ describe('runOperation', () => {
               createdAt: scope.now.toString(),
             }),
           ],
-          result: undefined,
         }),
       ),
     ).rejects.toThrow();
@@ -257,14 +278,12 @@ describe('runOperation', () => {
     const first = await runOperation(ctx, 'create_stock', () => ({
       summary: 'りんごを追加',
       statements: [db.insert(stockLots).values(baseLotSnapshot)],
-      result: { lotId: baseLotSnapshot.id },
     }));
     expect(first.status).toBe('executed');
 
     const secondBuild = vi.fn(() => ({
       summary: '再実行',
       statements: [],
-      result: { lotId: 'lot-2' },
     }));
     const second = await runOperation(ctx, 'create_stock', secondBuild);
 
@@ -292,14 +311,12 @@ describe('runOperation', () => {
       () => ({
         summary: '初回',
         statements: [],
-        result: undefined,
       }),
     );
 
     const secondBuild = vi.fn(() => ({
       summary: '別内容',
       statements: [],
-      result: undefined,
     }));
 
     await expect(
@@ -349,7 +366,6 @@ describe('runOperation', () => {
         return {
           summary: '後続リクエスト',
           statements: [db.insert(stockLots).values(baseLotSnapshot)],
-          result: { lotId: baseLotSnapshot.id },
         };
       },
     );
@@ -365,6 +381,7 @@ describe('runOperation', () => {
     const { db } = setupTestDb();
     const targetOperationId = OperationIdSchema.parse('op-target-race');
     const racedOperationId = OperationIdSchema.parse('op-undo-raced');
+    await seedTargetOperation(db, targetOperationId);
 
     const outcome = await runOperation(
       {
@@ -392,7 +409,6 @@ describe('runOperation', () => {
         return {
           summary: '後続undoリクエスト',
           statements: [db.insert(stockLots).values(baseLotSnapshot)],
-          result: { reverted: targetOperationId },
         };
       },
     );
@@ -434,7 +450,6 @@ describe('runOperation', () => {
           return {
             summary: '後続リクエスト',
             statements: [db.insert(stockLots).values(baseLotSnapshot)],
-            result: undefined,
           };
         },
       ),
@@ -443,9 +458,10 @@ describe('runOperation', () => {
     expect(await db.select().from(stockLots)).toHaveLength(0);
   });
 
-  it('undo操作でrevertOfOperationIdを保存できる', async () => {
+  it('undo操作でrevertOfOperationIdを保存し、対象操作のrevertedAtも自動で更新する', async () => {
     const { db } = setupTestDb();
     const targetOperationId = OperationIdSchema.parse('op-target');
+    await seedTargetOperation(db, targetOperationId);
 
     const outcome = await runOperation(
       {
@@ -457,28 +473,114 @@ describe('runOperation', () => {
         revertOfOperationId: targetOperationId,
       },
       'undo',
-      () => ({
-        summary: '直前の操作を取り消し',
-        statements: [],
-        result: { reverted: targetOperationId },
-      }),
+      (scope) => {
+        expect(scope.targetOperation.id).toBe(targetOperationId);
+        expect(scope.targetOperation.kind).toBe('create_stock');
+        return {
+          summary: '直前の操作を取り消し',
+          statements: [],
+        };
+      },
     );
 
     expect(outcome.status).toBe('executed');
-    const savedOperations = await db.select().from(operations);
-    expect(savedOperations).toEqual([
-      {
-        id: outcome.operationId,
-        kind: 'undo',
-        source: 'mcp',
-        idempotencyKey: 'idem-undo',
-        summary: '直前の操作を取り消し',
-        requestHash: 'hash-undo',
-        createdAt: nowIso,
-        revertedAt: null,
-        revertOfOperationId: targetOperationId,
-      },
-    ]);
+    const [undoRow] = await db
+      .select()
+      .from(operations)
+      .where(eq(operations.id, outcome.operationId));
+    expect(undoRow).toEqual({
+      id: outcome.operationId,
+      kind: 'undo',
+      source: 'mcp',
+      idempotencyKey: 'idem-undo',
+      summary: '直前の操作を取り消し',
+      requestHash: 'hash-undo',
+      createdAt: nowIso,
+      revertedAt: null,
+      revertOfOperationId: targetOperationId,
+    });
+
+    const [targetRow] = await db
+      .select()
+      .from(operations)
+      .where(eq(operations.id, targetOperationId));
+    expect(targetRow?.revertedAt).toBe(nowIso);
+  });
+
+  it('undo対象が存在しない場合はbuildもbatchも呼ばずOperationNotFoundErrorを投げる', async () => {
+    const { db } = setupTestDb();
+    const batchSpy = vi.spyOn(db, 'batch');
+    const build = vi.fn(() => ({ summary: '実行されない', statements: [] }));
+
+    await expect(
+      runOperation(
+        {
+          db,
+          clock: getFixedClock(now),
+          source: 'mcp',
+          idempotencyKey: 'idem-undo-missing',
+          requestHash: 'hash-undo-missing',
+          revertOfOperationId: OperationIdSchema.parse('op-missing'),
+        },
+        'undo',
+        build,
+      ),
+    ).rejects.toThrow(OperationNotFoundError);
+
+    expect(build).not.toHaveBeenCalled();
+    expect(batchSpy).not.toHaveBeenCalled();
+  });
+
+  it('undo操作自体をundoしようとした場合はOperationNotRevertibleErrorを投げる', async () => {
+    const { db } = setupTestDb();
+    const targetOperationId = OperationIdSchema.parse('op-target-orig');
+    const undoOperationId = OperationIdSchema.parse('op-undo-orig');
+    await seedTargetOperation(db, targetOperationId, { revertedAt: nowIso });
+    await seedTargetOperation(db, undoOperationId, {
+      kind: 'undo',
+      revertOfOperationId: targetOperationId,
+    });
+
+    const build = vi.fn(() => ({ summary: '実行されない', statements: [] }));
+
+    await expect(
+      runOperation(
+        {
+          db,
+          clock: getFixedClock(now),
+          source: 'mcp',
+          idempotencyKey: 'idem-undo-of-undo',
+          requestHash: 'hash-undo-of-undo',
+          revertOfOperationId: undoOperationId,
+        },
+        'undo',
+        build,
+      ),
+    ).rejects.toThrow(OperationNotRevertibleError);
+
+    expect(build).not.toHaveBeenCalled();
+  });
+
+  it('undo時刻が対象操作のcreatedAtより前の場合はInvariantViolationErrorを投げる', async () => {
+    const { db } = setupTestDb();
+    const targetOperationId = OperationIdSchema.parse('op-future');
+    await seedTargetOperation(db, targetOperationId);
+
+    const earlier = parseInstant('2026-12-03T14:59:59Z');
+    await expect(
+      runOperation(
+        {
+          db,
+          clock: getFixedClock(earlier),
+          source: 'mcp',
+          idempotencyKey: 'idem-undo-earlier',
+          requestHash: 'hash-undo-earlier',
+          revertOfOperationId: targetOperationId,
+        },
+        'undo',
+        () => ({ summary: '実行されない', statements: [] }),
+      ),
+    ).rejects.toThrow(InvariantViolationError);
   });
 
   it('同じidempotencyKeyとrequestHashでもkindが異なる場合はIdempotencyConflictErrorを投げる', async () => {
@@ -496,14 +598,12 @@ describe('runOperation', () => {
       () => ({
         summary: '消費',
         statements: [],
-        result: undefined,
       }),
     );
 
     const secondBuild = vi.fn(() => ({
       summary: '廃棄',
       statements: [],
-      result: undefined,
     }));
 
     await expect(
@@ -525,6 +625,8 @@ describe('runOperation', () => {
 
   it('同じidempotencyKeyとrequestHashでもrevertOfOperationIdが異なるundoはIdempotencyConflictErrorを投げる', async () => {
     const { db } = setupTestDb();
+    const target1 = OperationIdSchema.parse('op-target-1');
+    await seedTargetOperation(db, target1);
 
     await runOperation(
       {
@@ -533,20 +635,18 @@ describe('runOperation', () => {
         source: 'mcp',
         idempotencyKey: 'idem-undo-target-conflict',
         requestHash: 'hash-same',
-        revertOfOperationId: OperationIdSchema.parse('op-target-1'),
+        revertOfOperationId: target1,
       },
       'undo',
       () => ({
         summary: '1件目を取り消し',
         statements: [],
-        result: undefined,
       }),
     );
 
     const secondBuild = vi.fn(() => ({
       summary: '2件目を取り消し',
       statements: [],
-      result: undefined,
     }));
 
     await expect(
@@ -596,7 +696,6 @@ describe('runOperation', () => {
       const build = vi.fn(() => ({
         summary: '実行されない',
         statements: [],
-        result: undefined,
       }));
 
       await expect(
@@ -636,7 +735,6 @@ describe('runOperation', () => {
         () => ({
           summary: '   ',
           statements: [db.insert(stockLots).values(baseLotSnapshot)],
-          result: undefined,
         }),
       ),
     ).rejects.toThrow(InvariantViolationError);
@@ -646,9 +744,10 @@ describe('runOperation', () => {
     expect(await db.select().from(stockLots)).toHaveLength(0);
   });
 
-  it('idempotencyKey以外のユニーク制約違反（二重undo）はIdempotencyConflictErrorに変換せず再スローする', async () => {
+  it('既にundo済みの操作を別idempotencyKeyで再undoするとOperationNotRevertibleErrorを投げる', async () => {
     const { db } = setupTestDb();
     const targetOperationId = OperationIdSchema.parse('op-target');
+    await seedTargetOperation(db, targetOperationId);
 
     await runOperation(
       {
@@ -663,9 +762,34 @@ describe('runOperation', () => {
       () => ({
         summary: '1回目の取り消し',
         statements: [],
-        result: undefined,
       }),
     );
+
+    await expect(
+      runOperation(
+        {
+          db,
+          clock: getFixedClock(now),
+          source: 'mcp',
+          idempotencyKey: 'idem-undo-2',
+          requestHash: 'hash-undo-2',
+          revertOfOperationId: targetOperationId,
+        },
+        'undo',
+        () => ({
+          summary: '2回目の取り消し',
+          statements: [],
+        }),
+      ),
+    ).rejects.toThrow(OperationNotRevertibleError);
+
+    expect(await db.select().from(operations)).toHaveLength(2);
+  });
+
+  it('idempotencyKey以外のユニーク制約違反（並行二重undo）はIdempotencyConflictErrorに変換せず再スローする', async () => {
+    const { db } = setupTestDb();
+    const targetOperationId = OperationIdSchema.parse('op-target-concurrent');
+    await seedTargetOperation(db, targetOperationId);
 
     const err = await runOperation(
       {
@@ -677,15 +801,28 @@ describe('runOperation', () => {
         revertOfOperationId: targetOperationId,
       },
       'undo',
-      () => ({
-        summary: '2回目の取り消し',
-        statements: [],
-        result: undefined,
-      }),
+      async () => {
+        // 検証通過後〜executeBatch実行前に別idempotencyKeyのundoが先行コミットした状況を再現
+        await db.insert(operations).values({
+          id: OperationIdSchema.parse('op-undo-1'),
+          kind: 'undo',
+          source: 'mcp',
+          idempotencyKey: 'idem-undo-1',
+          summary: '先行の取り消し',
+          requestHash: 'hash-undo-1',
+          createdAt: nowIso,
+          revertedAt: null,
+          revertOfOperationId: targetOperationId,
+        });
+        return {
+          summary: '2回目の取り消し',
+          statements: [],
+        };
+      },
     ).catch((e: unknown) => e);
 
     expect(err).toBeInstanceOf(Error);
     expect(err).not.toBeInstanceOf(IdempotencyConflictError);
-    expect(await db.select().from(operations)).toHaveLength(1);
+    expect(await db.select().from(operations)).toHaveLength(2);
   });
 });
