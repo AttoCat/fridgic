@@ -1,10 +1,19 @@
 import { parseCalendarDate, parseInstant } from '@lib/clock';
-import { stockLots } from '@schema';
+import { stockEvents, stockLots } from '@schema';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Database } from '../../infrastructure/db';
 import { createTestDb, type TestDb } from '../../infrastructure/db.test-helpers';
+import { OperationIdSchema } from '../operations/snapshot';
 import { InvariantViolationError, StockLotNotFoundError, type StockLotId } from './domain';
-import { findLotById, findLotsByIds, getLotById, listKnownFoodNames } from './queries';
+import {
+  findLotById,
+  findLotsByIds,
+  findStockEventsByOperationId,
+  getLotById,
+  getLotsByIds,
+  listKnownFoodNames,
+} from './queries';
+import { StockLotSnapshot } from './snapshot';
 
 type Row = typeof stockLots.$inferSelect;
 
@@ -153,5 +162,96 @@ describe('findLotsByIds', () => {
 
   it('IDが空の場合はDBにアクセスせず空配列を返す', async () => {
     expect(await findLotsByIds({} as Database, [])).toEqual([]);
+  });
+});
+
+describe('getLotsByIds', () => {
+  it('指定したID順にStockLotを返す', async () => {
+    const otherId = 'other' as StockLotId;
+    const db = databaseReturning([row, { ...row, id: otherId, foodName: 'みかん' }]);
+    const lots = await getLotsByIds(db, [otherId, id]);
+    expect(lots.map((lot) => lot.id)).toEqual([otherId, id]);
+  });
+
+  it('存在しないIDが含まれる場合はStockLotNotFoundErrorを投げる', async () => {
+    const db = databaseReturning([row]);
+    const missingId = 'missing' as StockLotId;
+    await expect(getLotsByIds(db, [id, missingId])).rejects.toThrow(
+      new StockLotNotFoundError(missingId),
+    );
+  });
+});
+
+describe('findStockEventsByOperationId', () => {
+  const createEventDb = () => {
+    const testDb = createTestDb();
+    testDbs.push(testDb);
+    testDb.connection.exec(`CREATE TABLE stock_events (
+      id TEXT PRIMARY KEY NOT NULL,
+      lot_id TEXT NOT NULL,
+      lot_version INTEGER NOT NULL,
+      operation_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      before_state TEXT,
+      after_state TEXT NOT NULL,
+      reason TEXT,
+      note TEXT,
+      revert_of_event_id TEXT,
+      reverted_at TEXT,
+      created_at TEXT NOT NULL
+    )`);
+    return testDb.db;
+  };
+
+  it('指定したoperationIdに紐づくStockEventのみを検証して返す', async () => {
+    const db = createEventDb();
+    const snapshot = StockLotSnapshot.parse(row);
+    const op1 = OperationIdSchema.parse('op-1');
+    const op2 = OperationIdSchema.parse('op-2');
+
+    await db.insert(stockEvents).values([
+      {
+        id: 'evt-1',
+        lotId: row.id,
+        lotVersion: 1,
+        operationId: op1,
+        eventType: 'create',
+        beforeState: null,
+        afterState: snapshot,
+        reason: null,
+        note: '登録',
+        revertOfEventId: null,
+        revertedAt: null,
+        createdAt: row.createdAt,
+      },
+      {
+        id: 'evt-2',
+        lotId: row.id,
+        lotVersion: 2,
+        operationId: op2,
+        eventType: 'consume',
+        beforeState: snapshot,
+        afterState: { ...snapshot, version: 2, status: 'half', quantityText: '1/2個' },
+        reason: null,
+        note: null,
+        revertOfEventId: null,
+        revertedAt: null,
+        createdAt: row.updatedAt,
+      },
+    ]);
+
+    const events = await findStockEventsByOperationId(db, op1);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      id: 'evt-1',
+      operationId: op1,
+      eventType: 'create',
+      note: '登録',
+    });
+  });
+
+  it('該当イベントがない場合は空配列を返す', async () => {
+    const db = createEventDb();
+    expect(await findStockEventsByOperationId(db, OperationIdSchema.parse('op-none'))).toEqual([]);
   });
 });
