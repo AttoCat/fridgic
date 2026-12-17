@@ -1,8 +1,9 @@
+import type { Instant } from '@lib/clock';
 import { stockEvents, stockLots } from '@schema';
-import { and, eq } from 'void/db';
+import { and, eq, isNull } from 'void/db';
 import type { BatchStatement, Database } from '../../infrastructure/db';
 import type { ActiveStockLot, StockLot } from './domain';
-import type { StockEvent } from './events';
+import type { StockEvent, StockEventId } from './events';
 import { toSnapshot } from './snapshot';
 
 export const insertStockLot = (db: Database, stockLot: ActiveStockLot): BatchStatement => {
@@ -24,4 +25,15 @@ export const updateStockLot = (
 
 export const insertStockEvent = (db: Database, stockEvent: StockEvent): BatchStatement => {
   return db.insert(stockEvents).values(stockEvent);
+};
+
+export const markStockEventReverted = (
+  db: Database,
+  eventId: StockEventId,
+  revertedAt: Instant,
+): BatchStatement => {
+  return db
+    .update(stockEvents)
+    .set({ revertedAt: revertedAt.toString() })
+    .where(and(eq(stockEvents.id, eventId), isNull(stockEvents.revertedAt)));
 };
