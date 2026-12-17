@@ -5,8 +5,7 @@ import type { TestDb } from '../../../infrastructure/db.test-helpers';
 import { IdempotencyConflictError } from '../../operations/runner';
 import { InvariantViolationError } from '../domain';
 import { StockEventSchema } from '../events';
-import { getLotById } from '../queries';
-import { toSnapshot } from '../snapshot';
+import { fromSnapshot, StockLotSnapshot, toSnapshot } from '../snapshot';
 import { createStock, type CreateStockItem } from './create-stock';
 import { EmptyStockCommandItemsError, type NonEmptyArray } from './shared';
 import { createStockTestDb } from './test-helpers';
@@ -66,25 +65,30 @@ describe('createStock', () => {
     );
 
     expect(outcome.status).toBe('executed');
-    if (outcome.status !== 'executed') throw new Error('Expected executed');
 
-    expect(outcome.result.created).toHaveLength(1);
-    const { lot, event } = outcome.result.created[0]!;
-    expect(lot.version).toBe(1);
-
-    const savedLot = await getLotById(db, lot.id);
-    expect(savedLot).toEqual(lot);
+    const savedLotRows = await db.select().from(stockLots);
+    expect(savedLotRows).toHaveLength(1);
+    const savedLot = fromSnapshot(StockLotSnapshot.parse(savedLotRows[0]));
+    expect(savedLot).toEqual({
+      ...milkItem,
+      id: savedLot.id,
+      version: 1,
+      endedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
 
     const savedEvents = await db.select().from(stockEvents);
     expect(savedEvents).toHaveLength(1);
-    expect(StockEventSchema.parse(savedEvents[0])).toEqual({
-      id: event.id,
-      lotId: lot.id,
+    const savedEvent = StockEventSchema.parse(savedEvents[0]);
+    expect(savedEvent).toEqual({
+      id: savedEvent.id,
+      lotId: savedLot.id,
       lotVersion: 1,
       operationId: outcome.operationId,
       eventType: 'create',
       beforeState: null,
-      afterState: toSnapshot(lot),
+      afterState: toSnapshot(savedLot),
       reason: null,
       note: '買い物帰りに登録',
       revertOfEventId: null,
@@ -122,16 +126,21 @@ describe('createStock', () => {
     );
 
     expect(outcome.status).toBe('executed');
-    if (outcome.status !== 'executed') throw new Error('Expected executed');
 
-    expect(outcome.result.created).toHaveLength(2);
-    const [first, second] = outcome.result.created;
-    expect(first!.lot.id).not.toBe(second!.lot.id);
-    expect(first!.event.operationId).toBe(outcome.operationId);
-    expect(second!.event.operationId).toBe(outcome.operationId);
+    const savedLots = await db.select().from(stockLots);
+    expect(savedLots).toHaveLength(2);
+    const [firstLot, secondLot] = savedLots;
+    expect(firstLot!.id).not.toBe(secondLot!.id);
 
-    expect(await db.select().from(stockLots)).toHaveLength(2);
-    expect(await db.select().from(stockEvents)).toHaveLength(2);
+    const savedEvents = await db.select().from(stockEvents);
+    expect(savedEvents).toHaveLength(2);
+    expect(savedEvents.map((e) => e.operationId)).toEqual([
+      outcome.operationId,
+      outcome.operationId,
+    ]);
+    expect(new Set(savedEvents.map((e) => e.lotId))).toEqual(
+      new Set([firstLot!.id, secondLot!.id]),
+    );
 
     const savedOperations = await db.select().from(operations);
     expect(savedOperations).toHaveLength(1);

@@ -1,15 +1,19 @@
-import { Clock, Instant } from '@lib/clock';
+import { Clock, Instant, isAfter } from '@lib/clock';
 import { generateId } from '@lib/id';
 import { BatchStatement, Database, executeBatch } from '../../infrastructure/db';
 import { OperationKind, OperationSource } from './constants';
-import { createOperation, InvariantViolationError, OperationId } from './domain';
-import { findOperationByIdempotencyKey } from './queries';
-import { insertOperation } from './statements';
+import { createOperation, InvariantViolationError, Operation, OperationId } from './domain';
+import { findOperationById, findOperationByIdempotencyKey } from './queries';
+import { insertOperation, markOperationReverted } from './statements';
 
-export type OperationPlan<T> = Readonly<{
+export type OperationPlan = Readonly<{
   summary: string;
   statements: readonly BatchStatement[];
-  result: T;
+}>;
+
+export type OperationResult = Readonly<{
+  status: 'executed' | 'replayed';
+  operationId: OperationId;
 }>;
 
 export type OperationContext = Readonly<{
@@ -26,11 +30,18 @@ export type OperationScope = Readonly<{
   now: Instant;
 }>;
 
-type OperationBuilder<T> = (scope: OperationScope) => OperationPlan<T> | Promise<OperationPlan<T>>;
+export type UndoOperationScope = OperationScope &
+  Readonly<{
+    targetOperation: Operation;
+  }>;
 
-export type OperationResult<T> =
-  | Readonly<{ status: 'executed'; operationId: OperationId; result: T }>
-  | Readonly<{ status: 'replayed'; operationId: OperationId }>;
+type OperationScopeFor<K extends OperationKind> = K extends 'undo'
+  ? UndoOperationScope
+  : OperationScope;
+
+type OperationBuilder<K extends OperationKind> = (
+  scope: OperationScopeFor<K>,
+) => OperationPlan | Promise<OperationPlan>;
 
 const assertOperationContext = (kind: OperationKind, ctx: OperationContext) => {
   const fail = (message: string): never => {
@@ -49,7 +60,31 @@ const assertOperationContext = (kind: OperationKind, ctx: OperationContext) => {
   }
 };
 
-const resolveExistingOperation = <T>(
+const validateUndoTarget = async (
+  db: Database,
+  targetOperationId: OperationId,
+  now: Instant,
+): Promise<Operation> => {
+  const target = await findOperationById(db, targetOperationId);
+  if (!target) {
+    throw new OperationNotFoundError(targetOperationId);
+  }
+  if (target.kind === 'undo') {
+    throw new OperationNotRevertibleError(targetOperationId, 'undo operation cannot be reverted.');
+  }
+  if (target.revertedAt !== null) {
+    throw new OperationNotRevertibleError(targetOperationId, 'operation is already reverted.');
+  }
+  if (isAfter(target.createdAt, now)) {
+    throw new InvariantViolationError(
+      targetOperationId,
+      'revertedAt must not be before createdAt.',
+    );
+  }
+  return target;
+};
+
+const resolveExistingOperation = (
   existing: Readonly<{
     id: OperationId;
     kind: OperationKind;
@@ -61,7 +96,7 @@ const resolveExistingOperation = <T>(
     requestHash: string;
     revertOfOperationId: OperationId | null;
   }>,
-): OperationResult<T> => {
+): OperationResult => {
   if (
     existing.requestHash !== expected.requestHash ||
     existing.kind !== expected.kind ||
@@ -75,11 +110,11 @@ const resolveExistingOperation = <T>(
   };
 };
 
-export const runOperation = async <T>(
+export const runOperation = async <K extends OperationKind>(
   ctx: OperationContext,
-  kind: OperationKind,
-  build: OperationBuilder<T>,
-): Promise<OperationResult<T>> => {
+  kind: K,
+  build: OperationBuilder<K>,
+): Promise<OperationResult> => {
   assertOperationContext(kind, ctx);
 
   const identity = {
@@ -90,44 +125,61 @@ export const runOperation = async <T>(
 
   const existing = await findOperationByIdempotencyKey(ctx.db, ctx.idempotencyKey);
   if (existing) {
-    return resolveExistingOperation<T>(existing, identity);
+    return resolveExistingOperation(existing, identity);
   }
 
-  const scope: OperationScope = {
+  const baseScope: OperationScope = {
     operationId: generateId<'OperationId'>(),
     now: ctx.clock.now(),
   };
 
   try {
+    let targetOperation: Operation | null = null;
+    if (kind === 'undo') {
+      targetOperation = await validateUndoTarget(
+        ctx.db,
+        identity.revertOfOperationId!,
+        baseScope.now,
+      );
+    }
+
+    const scope = (
+      targetOperation !== null ? { ...baseScope, targetOperation } : baseScope
+    ) as OperationScopeFor<K>;
     const plan = await build(scope);
+
+    const extraStatements =
+      targetOperation !== null
+        ? [markOperationReverted(ctx.db, targetOperation.id, baseScope.now)]
+        : [];
 
     await executeBatch(ctx.db, [
       insertOperation(
         ctx.db,
         createOperation({
-          id: scope.operationId,
+          id: baseScope.operationId,
           kind,
           source: ctx.source,
           idempotencyKey: ctx.idempotencyKey,
           requestHash: ctx.requestHash,
           summary: plan.summary,
-          createdAt: scope.now,
+          createdAt: baseScope.now,
           revertOfOperationId: identity.revertOfOperationId,
         }),
       ),
       ...plan.statements,
+      ...extraStatements,
     ]);
 
     return {
       status: 'executed',
-      operationId: scope.operationId,
-      result: plan.result,
+      operationId: baseScope.operationId,
     };
   } catch (err) {
     const raced = await findOperationByIdempotencyKey(ctx.db, ctx.idempotencyKey);
 
     if (raced) {
-      return resolveExistingOperation<T>(raced, identity);
+      return resolveExistingOperation(raced, identity);
     }
     throw err;
   }
@@ -137,5 +189,19 @@ export class IdempotencyConflictError extends Error {
   constructor() {
     super(`Operation conflicted.`);
     this.name = 'IdempotencyConflictError';
+  }
+}
+
+export class OperationNotFoundError extends Error {
+  constructor(operationId: string) {
+    super(`Operation ID: ${operationId} was not found.`);
+    this.name = 'OperationNotFoundError';
+  }
+}
+
+export class OperationNotRevertibleError extends Error {
+  constructor(operationId: string, message: string) {
+    super(`Operation ${operationId}: ${message}`);
+    this.name = 'OperationNotRevertibleError';
   }
 }

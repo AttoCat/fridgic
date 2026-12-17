@@ -3,7 +3,7 @@ import { generateId } from '@lib/id';
 import type { BatchStatement, Database } from '../../../infrastructure/db';
 import { runOperation, type OperationResult, type OperationScope } from '../../operations/runner';
 import { create, type ActiveStockLot, type CreateLotInput } from '../domain';
-import { makeCreatedEvent, type CreatedStockEvent } from '../events';
+import { makeCreatedEvent } from '../events';
 import { insertStockEvent, insertStockLot } from '../statements';
 import { assertNonEmptyItems, type NonEmptyArray, type StockCommandContext } from './shared';
 import { summarizeFoodNames } from './summary';
@@ -15,22 +15,13 @@ export type CreateStockCommand = Readonly<{
   note?: string | null;
 }>;
 
-export type CreatedStockEntry = Readonly<{
-  lot: ActiveStockLot;
-  event: CreatedStockEvent;
-}>;
-
-export type CreateStockResult = Readonly<{
-  created: readonly CreatedStockEntry[];
-}>;
-
 const planCreatedStockLot = (
   db: Database,
   scope: OperationScope,
   item: CreateStockItem,
   note: string | null,
 ): Readonly<{
-  entry: CreatedStockEntry;
+  lot: ActiveStockLot;
   statements: readonly BatchStatement[];
 }> => {
   const lot = create(
@@ -47,7 +38,7 @@ const planCreatedStockLot = (
   });
 
   return {
-    entry: { lot, event },
+    lot,
     statements: [insertStockLot(db, lot), insertStockEvent(db, event)],
   };
 };
@@ -55,7 +46,7 @@ const planCreatedStockLot = (
 export const createStock = async (
   ctx: StockCommandContext,
   command: CreateStockCommand,
-): Promise<OperationResult<CreateStockResult>> => {
+): Promise<OperationResult> => {
   assertNonEmptyItems(command.items);
   const items = command.items.map((item) => ({ ...item }));
   const note = command.note ?? null;
@@ -73,14 +64,12 @@ export const createStock = async (
 
   return runOperation({ ...ctx, requestHash }, 'create_stock', (scope) => {
     const plans = items.map((item) => planCreatedStockLot(ctx.db, scope, item, note));
-    const created = plans.map((plan) => plan.entry);
     return {
       summary: summarizeFoodNames(
-        created.map(({ lot }) => lot.foodName),
+        plans.map(({ lot }) => lot.foodName),
         '登録',
       ),
       statements: plans.flatMap((plan) => plan.statements),
-      result: { created },
     };
   });
 };

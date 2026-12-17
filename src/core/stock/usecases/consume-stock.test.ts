@@ -1,5 +1,5 @@
 import { getFixedClock, parseCalendarDate, parseInstant } from '@lib/clock';
-import { operations, stockEvents } from '@schema';
+import { operations, stockEvents, stockLots } from '@schema';
 import { afterEach, describe, expect, it } from 'vitest';
 import { eq } from 'void/db';
 import type { TestDb } from '../../../infrastructure/db.test-helpers';
@@ -7,7 +7,7 @@ import { IdempotencyConflictError } from '../../operations/runner';
 import { StockLotNotFoundError, type ActiveStockLot } from '../domain';
 import { StockEventSchema } from '../events';
 import { getLotById } from '../queries';
-import { StockLotIdSchema, toSnapshot } from '../snapshot';
+import { fromSnapshot, StockLotIdSchema, StockLotSnapshot, toSnapshot } from '../snapshot';
 import { InvalidTransitionError } from '../transition';
 import { consumeStock, type ConsumeStockItem } from './consume-stock';
 import { createStock } from './create-stock';
@@ -72,7 +72,22 @@ const seedTestLots = async (db: TestDb['db']): Promise<[ActiveStockLot, ActiveSt
     },
   );
   if (outcome.status !== 'executed') throw new Error('Failed to seed lots');
-  return [outcome.result.created[0]!.lot, outcome.result.created[1]!.lot];
+  const lots = (await db.select().from(stockLots)).map((row) =>
+    fromSnapshot(StockLotSnapshot.parse(row)),
+  );
+  const oldEggs = lots.find((lot) => lot.memo === '古いパック');
+  const newEggs = lots.find((lot) => lot.memo === '新しいパック');
+  if (
+    !oldEggs ||
+    !newEggs ||
+    oldEggs.status === 'closed' ||
+    oldEggs.status === 'voided' ||
+    newEggs.status === 'closed' ||
+    newEggs.status === 'voided'
+  ) {
+    throw new Error('Failed to load seeded active lots');
+  }
+  return [oldEggs, newEggs];
 };
 
 describe('consumeStock', () => {
@@ -100,31 +115,27 @@ describe('consumeStock', () => {
     );
 
     expect(outcome.status).toBe('executed');
-    if (outcome.status !== 'executed') throw new Error('Expected executed');
-
-    expect(outcome.result.consumed).toHaveLength(1);
-    const { lot, event } = outcome.result.consumed[0]!;
-    expect(lot.status).toBe('half');
-    expect(lot.quantityText).toBe('5個');
-    expect(lot.version).toBe(2);
-    expect(lot.endedAt).toBeNull();
-    expect(lot.updatedAt.equals(consumedAt)).toBe(true);
 
     const savedLot = await getLotById(db, newEggs.id);
-    expect(savedLot).toEqual(lot);
+    expect(savedLot.status).toBe('half');
+    expect(savedLot.quantityText).toBe('5個');
+    expect(savedLot.version).toBe(2);
+    expect(savedLot.endedAt).toBeNull();
+    expect(savedLot.updatedAt.equals(consumedAt)).toBe(true);
 
     const allEvents = await db.select().from(stockEvents);
     // seed 2件 + consume 1件
     expect(allEvents).toHaveLength(3);
-    const consumeEventRow = allEvents.find((e) => e.id === event.id);
-    expect(StockEventSchema.parse(consumeEventRow)).toEqual({
-      id: event.id,
+    const consumeEventRow = allEvents.find((e) => e.operationId === outcome.operationId);
+    const parsedConsumeEvent = StockEventSchema.parse(consumeEventRow);
+    expect(parsedConsumeEvent).toEqual({
+      id: parsedConsumeEvent.id,
       lotId: newEggs.id,
       lotVersion: 2,
       operationId: outcome.operationId,
       eventType: 'consume',
       beforeState: toSnapshot(newEggs),
-      afterState: toSnapshot(lot),
+      afterState: toSnapshot(savedLot),
       reason: null,
       note: 'オムライスに使用',
       revertOfEventId: null,
@@ -168,9 +179,12 @@ describe('consumeStock', () => {
     );
 
     expect(outcome.status).toBe('executed');
-    if (outcome.status !== 'executed') throw new Error('Expected executed');
 
-    expect(outcome.result.consumed).toHaveLength(2);
+    const consumeEvents = await db
+      .select()
+      .from(stockEvents)
+      .where(eq(stockEvents.operationId, outcome.operationId));
+    expect(consumeEvents).toHaveLength(2);
 
     const savedOld = await getLotById(db, oldEggs.id);
     expect(savedOld.status).toBe('closed');
