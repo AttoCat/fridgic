@@ -3,6 +3,7 @@ export type OperationSource = (typeof OPERATION_SOURCES)[number];
 
 export const STOCK_OPERATION_KINDS = [
   'create_stock',
+  'edit_lot',
   'consume_stock',
   'discard_stock',
   'adjust_stock',
