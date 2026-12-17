@@ -30,6 +30,7 @@ export type ExpirySource = (typeof EXPIRY_SOURCES)[number];
 
 export const EVENT_TYPES = [
   'create',
+  'edit',
   'split',
   'adjust',
   'consume',

@@ -34,8 +34,20 @@ describe('終了状態への遷移', () => {
     expect(() => validateTransition('void', 'closed', 'voided')).not.toThrow();
   });
 
-  it('部分廃棄では残量を減らせるが、増やせない', () => {
-    expect(() => validateTransition('discard', 'half', 'low')).not.toThrow();
-    expect(() => validateTransition('discard', 'low', 'half')).toThrow(InvalidTransitionError);
+  it.each(ACTIVE_STATUSES)('廃棄は全量廃棄（closed）のみで%sには遷移できない', (to) => {
+    expect(() => validateTransition('discard', 'full', to)).toThrow(InvalidTransitionError);
+  });
+
+  it.each([...ACTIVE_STATUSES, 'closed'] as const)(
+    '編集は%sの状態を維持でき、別状態への変更は拒否する',
+    (status) => {
+      expect(() => validateTransition('edit', status, status)).not.toThrow();
+      const other = status === 'closed' ? 'full' : 'closed';
+      expect(() => validateTransition('edit', status, other)).toThrow(InvalidTransitionError);
+    },
+  );
+
+  it('無効化済みロットは編集できない', () => {
+    expect(() => validateTransition('edit', 'voided', 'voided')).toThrow(InvalidTransitionError);
   });
 });
