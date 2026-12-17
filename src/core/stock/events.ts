@@ -31,6 +31,7 @@ const CreatedStockEventSchema = BaseStockEvent.extend({
 
 const TransitionStockEventSchema = z.discriminatedUnion('eventType', [
   BaseStockEvent.extend({ eventType: z.literal('split') }),
+  BaseStockEvent.extend({ eventType: z.literal('edit') }),
   BaseStockEvent.extend({ eventType: z.literal('adjust'), reason: z.enum(ADJUST_REASONS) }),
   BaseStockEvent.extend({ eventType: z.literal('consume') }),
   BaseStockEvent.extend({ eventType: z.literal('move') }),

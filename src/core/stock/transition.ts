@@ -4,6 +4,13 @@ type TransitionEvent = Exclude<EventType, 'create' | 'revert'>;
 
 type Table = Partial<Record<StockStatus, readonly StockStatus[]>>;
 
+const SAME: Table = {
+  full: ['full'],
+  half: ['half'],
+  low: ['low'],
+  closed: ['closed'],
+};
+
 const SAME_OR_LOWER: Table = {
   full: ['full', 'half', 'low', 'closed'],
   half: ['half', 'low', 'closed'],
@@ -22,10 +29,16 @@ const ADJUSTABLE: Table = {
 
 const ALLOWED_TRANSITION: Record<TransitionEvent, Table> = {
   consume: SAME_OR_LOWER,
+  edit: SAME,
   split: SAME_OR_LOWER,
   adjust: ADJUSTABLE,
   move: KEEP,
-  discard: SAME_OR_LOWER,
+  discard: {
+    // 部分廃棄は split + 全量廃棄で表現する
+    full: ['closed'],
+    half: ['closed'],
+    low: ['closed'],
+  },
   void: {
     // 誤登録の無効化
     full: ['voided'],

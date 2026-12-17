@@ -110,6 +110,22 @@ describe('makeTransitionEvent', () => {
     ).toBe('expired');
   });
 
+  it('editイベントを理由なしで記録できる', () => {
+    const edited = { ...after, foodName: '青りんご' };
+    expect(makeTransitionEvent({ eventType: 'edit' }, before, edited, meta)).toEqual({
+      ...baseEvent,
+      eventType: 'edit',
+      lotVersion: 2,
+      afterState: {
+        ...snapshot,
+        foodName: '青りんご',
+        version: 2,
+        updatedAt: updatedAt.toString(),
+      },
+      createdAt: updatedAt.toString(),
+    });
+  });
+
   it('型を迂回した不正な理由も実行時に拒否する', () => {
     const input = { eventType: 'consume', reason: 'expired' } as unknown as TransitionEventInput;
     expect(() => makeTransitionEvent(input, before, after, meta)).toThrow();
@@ -212,6 +228,7 @@ describe('StockEventSchema', () => {
     { eventType: 'discard', reason: null },
     { eventType: 'discard', reason: 'reconciliation' },
     { eventType: 'consume', reason: 'expired' },
+    { eventType: 'edit', reason: 'reconciliation' },
   ])('イベントと対応しない理由を拒否する: %j', (fields) => {
     expect(StockEventSchema.safeParse({ ...baseEvent, ...fields }).success).toBe(false);
   });
