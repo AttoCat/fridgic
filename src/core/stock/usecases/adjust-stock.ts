@@ -2,7 +2,7 @@ import { createRequestHash } from '@lib/hash';
 import { generateId } from '@lib/id';
 import { runOperation, type OperationResult } from '../../operations/runner';
 import type { AdjustReason } from '../constants';
-import { adjust, StockLotNotFoundError, type AdjustLotInput, type StockLotId } from '../domain';
+import * as Lot from '../domain';
 import { makeTransitionEvent } from '../events';
 import { getLotsByIds } from '../queries';
 import { insertStockEvent, updateStockLot } from '../statements';
@@ -14,9 +14,9 @@ import {
 } from './shared';
 import { summarizeFoodNames } from './summary';
 
-export type AdjustStockItem = AdjustLotInput &
+export type AdjustStockItem = Lot.AdjustLotInput &
   Readonly<{
-    lotId: StockLotId;
+    lotId: Lot.StockLotId;
     reason: AdjustReason;
   }>;
 
@@ -25,7 +25,7 @@ export type AdjustStockCommand = Readonly<{
   note?: string | null;
 }>;
 
-const toAdjustLotInput = (item: AdjustStockItem): AdjustLotInput =>
+const toAdjustLotInput = (item: AdjustStockItem): Lot.AdjustLotInput =>
   item.status === 'closed'
     ? { status: 'closed' }
     : { status: item.status, quantityText: item.quantityText };
@@ -58,9 +58,9 @@ export const adjustStock = async (
     const plans = items.map((item) => {
       const current = lotsById.get(item.lotId);
       if (!current) {
-        throw new StockLotNotFoundError(item.lotId);
+        throw new Lot.StockLotNotFoundError(item.lotId);
       }
-      const next = adjust(current, item, scope.now);
+      const next = Lot.adjust(current, item, scope.now);
       const event = makeTransitionEvent(
         { eventType: 'adjust', reason: item.reason },
         current,

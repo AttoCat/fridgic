@@ -7,7 +7,7 @@ import {
   runOperation,
   type OperationResult,
 } from '../../operations/runner';
-import { revert, StockLotNotFoundError } from '../domain';
+import * as Lot from '../domain';
 import { makeRevertEvent } from '../events';
 import { findStockEventsByOperationId, getLotsByIds } from '../queries';
 import { fromSnapshot } from '../snapshot';
@@ -57,10 +57,10 @@ export const undoStockOperation = async (
       const plans = events.map((event) => {
         const lot = lotsById.get(event.lotId);
         if (!lot) {
-          throw new StockLotNotFoundError(event.lotId);
+          throw new Lot.StockLotNotFoundError(event.lotId);
         }
         const before = event.beforeState === null ? null : fromSnapshot(event.beforeState);
-        const revertedLot = revert(lot, before, scope.now);
+        const revertedLot = Lot.revert(lot, before, scope.now);
         const newEvent = makeRevertEvent(event, lot, revertedLot, {
           id: generateId<'StockEvent'>(),
           operationId: scope.operationId,

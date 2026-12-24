@@ -2,13 +2,13 @@ import { createRequestHash } from '@lib/hash';
 import { generateId } from '@lib/id';
 import type { BatchStatement, Database } from '../../../infrastructure/db';
 import { runOperation, type OperationResult, type OperationScope } from '../../operations/runner';
-import { create, type ActiveStockLot, type CreateLotInput } from '../domain';
+import * as Lot from '../domain';
 import { makeCreatedEvent } from '../events';
 import { insertStockEvent, insertStockLot } from '../statements';
 import { assertNonEmptyItems, type NonEmptyArray, type StockCommandContext } from './shared';
 import { summarizeFoodNames } from './summary';
 
-export type CreateStockItem = Omit<CreateLotInput, 'id'>;
+export type CreateStockItem = Omit<Lot.CreateLotInput, 'id'>;
 
 export type CreateStockCommand = Readonly<{
   items: NonEmptyArray<CreateStockItem>;
@@ -21,10 +21,10 @@ const planCreatedStockLot = (
   item: CreateStockItem,
   note: string | null,
 ): Readonly<{
-  lot: ActiveStockLot;
+  lot: Lot.ActiveStockLot;
   statements: readonly BatchStatement[];
 }> => {
-  const lot = create(
+  const lot = Lot.create(
     {
       ...item,
       id: generateId<'StockLot'>(),

@@ -1,7 +1,7 @@
 import { createRequestHash } from '@lib/hash';
 import { generateId } from '@lib/id';
 import { runOperation, type OperationResult } from '../../operations/runner';
-import { consume, StockLotNotFoundError, type ConsumeLotInput, type StockLotId } from '../domain';
+import * as Lot from '../domain';
 import { makeTransitionEvent } from '../events';
 import { findLotsByIds } from '../queries';
 import { insertStockEvent, updateStockLot } from '../statements';
@@ -13,9 +13,9 @@ import {
 } from './shared';
 import { summarizeFoodNames } from './summary';
 
-export type ConsumeStockItem = ConsumeLotInput &
+export type ConsumeStockItem = Lot.ConsumeLotInput &
   Readonly<{
-    lotId: StockLotId;
+    lotId: Lot.StockLotId;
   }>;
 
 export type ConsumeStockCommand = Readonly<{
@@ -23,7 +23,7 @@ export type ConsumeStockCommand = Readonly<{
   note?: string | null;
 }>;
 
-const toConsumeLotInput = (item: ConsumeStockItem): ConsumeLotInput =>
+const toConsumeLotInput = (item: ConsumeStockItem): Lot.ConsumeLotInput =>
   item.status === 'closed'
     ? { status: 'closed' }
     : { status: item.status, quantityText: item.quantityText };
@@ -55,9 +55,9 @@ export const consumeStock = async (
     const plans = items.map((item) => {
       const current = lotsById.get(item.lotId);
       if (!current) {
-        throw new StockLotNotFoundError(item.lotId);
+        throw new Lot.StockLotNotFoundError(item.lotId);
       }
-      const next = consume(current, item, scope.now);
+      const next = Lot.consume(current, item, scope.now);
       const event = makeTransitionEvent({ eventType: 'consume' }, current, next, {
         id: generateId<'StockEvent'>(),
         operationId: scope.operationId,
