@@ -1,14 +1,12 @@
-import { createRequestHash } from '@lib/hash';
-import { generateId } from '@lib/id';
-import { runOperation, type OperationResult } from '../../operations/runner';
+import type { OperationResult } from '../../operations/runner';
 import type { AdjustReason } from '../constants';
 import * as Lot from '../domain';
-import { makeTransitionEvent } from '../events';
 import { getLotsByIds } from '../queries';
-import { insertStockEvent, updateStockLot } from '../statements';
 import {
   assertNonEmptyItems,
   assertUniqueLotIds,
+  planLotTransition,
+  runStockCommand,
   type NonEmptyArray,
   type StockCommandContext,
 } from './shared';
@@ -41,52 +39,44 @@ export const adjustStock = async (
     reason: item.reason,
     ...toAdjustLotInput(item),
   }));
-  const note = command.note ?? null;
 
-  const requestHash = await createRequestHash({
-    kind: 'adjust_stock',
-    command: { items, note },
-  });
-
-  return runOperation({ ...ctx, requestHash }, 'adjust_stock', async (scope) => {
-    const currentLots = await getLotsByIds(
-      ctx.db,
-      items.map((item) => item.lotId),
-    );
-    const lotsById = new Map(currentLots.map((lot) => [lot.id, lot]));
-
-    const plans = items.map((item) => {
-      const current = lotsById.get(item.lotId);
-      if (!current) {
-        throw new Lot.StockLotNotFoundError(item.lotId);
-      }
-      const next = Lot.adjust(current, item, scope.now);
-      const event = makeTransitionEvent(
-        { eventType: 'adjust', reason: item.reason },
-        current,
-        next,
-        {
-          id: generateId<'StockEvent'>(),
-          operationId: scope.operationId,
-          note,
-        },
+  return runStockCommand(
+    ctx,
+    'adjust_stock',
+    { items, note: command.note },
+    async (scope, note) => {
+      const currentLots = await getLotsByIds(
+        ctx.db,
+        items.map((item) => item.lotId),
       );
+      const lotsById = new Map(currentLots.map((lot) => [lot.id, lot]));
+
+      const plans = items.map((item) => {
+        const current = lotsById.get(item.lotId);
+        if (!current) {
+          throw new Lot.StockLotNotFoundError(item.lotId);
+        }
+        const next = Lot.adjust(current, item, scope.now);
+        return {
+          lot: next,
+          statements: planLotTransition(
+            ctx.db,
+            scope,
+            { eventType: 'adjust', reason: item.reason },
+            current,
+            next,
+            note,
+          ),
+        };
+      });
 
       return {
-        lot: next,
-        statements: [
-          updateStockLot(ctx.db, next, current.version),
-          insertStockEvent(ctx.db, event),
-        ],
+        summary: summarizeFoodNames(
+          plans.map(({ lot }) => lot.foodName),
+          '補正',
+        ),
+        statements: plans.flatMap((plan) => plan.statements),
       };
-    });
-
-    return {
-      summary: summarizeFoodNames(
-        plans.map(({ lot }) => lot.foodName),
-        '補正',
-      ),
-      statements: plans.flatMap((plan) => plan.statements),
-    };
-  });
+    },
+  );
 };

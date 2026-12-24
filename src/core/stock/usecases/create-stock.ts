@@ -1,11 +1,13 @@
-import { createRequestHash } from '@lib/hash';
 import { generateId } from '@lib/id';
-import type { BatchStatement, Database } from '../../../infrastructure/db';
-import { runOperation, type OperationResult, type OperationScope } from '../../operations/runner';
+import type { OperationResult } from '../../operations/runner';
 import * as Lot from '../domain';
-import { makeCreatedEvent } from '../events';
-import { insertStockEvent, insertStockLot } from '../statements';
-import { assertNonEmptyItems, type NonEmptyArray, type StockCommandContext } from './shared';
+import {
+  assertNonEmptyItems,
+  planLotCreation,
+  runStockCommand,
+  type NonEmptyArray,
+  type StockCommandContext,
+} from './shared';
 import { summarizeFoodNames } from './summary';
 
 export type CreateStockItem = Omit<Lot.CreateLotInput, 'id'>;
@@ -15,55 +17,28 @@ export type CreateStockCommand = Readonly<{
   note?: string | null;
 }>;
 
-const planCreatedStockLot = (
-  db: Database,
-  scope: OperationScope,
-  item: CreateStockItem,
-  note: string | null,
-): Readonly<{
-  lot: Lot.ActiveStockLot;
-  statements: readonly BatchStatement[];
-}> => {
-  const lot = Lot.create(
-    {
-      ...item,
-      id: generateId<'StockLot'>(),
-    },
-    scope.now,
-  );
-  const event = makeCreatedEvent(lot, {
-    id: generateId<'StockEvent'>(),
-    operationId: scope.operationId,
-    note,
-  });
-
-  return {
-    lot,
-    statements: [insertStockLot(db, lot), insertStockEvent(db, event)],
-  };
-};
-
 export const createStock = async (
   ctx: StockCommandContext,
   command: CreateStockCommand,
 ): Promise<OperationResult> => {
   assertNonEmptyItems(command.items);
   const items = command.items.map((item) => ({ ...item }));
-  const note = command.note ?? null;
 
-  const requestHash = await createRequestHash({
-    kind: 'create_stock',
-    command: {
-      items: items.map((item) => ({
-        ...item,
-        expiresOn: item.expiresOn?.toString() ?? null,
-      })),
-      note: note,
-    },
-  });
+  return runStockCommand(ctx, 'create_stock', { items, note: command.note }, (scope, note) => {
+    const plans = items.map((item) => {
+      const lot = Lot.create(
+        {
+          ...item,
+          id: generateId<'StockLot'>(),
+        },
+        scope.now,
+      );
+      return {
+        lot,
+        statements: planLotCreation(ctx.db, scope, lot, note),
+      };
+    });
 
-  return runOperation({ ...ctx, requestHash }, 'create_stock', (scope) => {
-    const plans = items.map((item) => planCreatedStockLot(ctx.db, scope, item, note));
     return {
       summary: summarizeFoodNames(
         plans.map(({ lot }) => lot.foodName),

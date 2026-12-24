@@ -69,7 +69,7 @@ export const undoStockOperation = async (
         return {
           lot: revertedLot,
           statements: [
-            updateStockLot(ctx.db, revertedLot, lot.version),
+            updateStockLot(ctx.db, lot, revertedLot),
             insertStockEvent(ctx.db, newEvent),
             markStockEventReverted(ctx.db, event.id, scope.now),
           ],

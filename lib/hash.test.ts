@@ -1,3 +1,4 @@
+import { parseCalendarDate, parseInstant } from '@lib/clock';
 import { describe, expect, it } from 'vitest';
 import { createHash, createRequestHash, verifyHash } from './hash';
 
@@ -68,5 +69,13 @@ describe('createRequestHash', () => {
     const json1 = { id: '1', note: undefined };
     const json2 = { id: '1' };
     expect(await createRequestHash(json1)).toBe(await createRequestHash(json2));
+  });
+
+  it('CalendarDateやInstantはそのISO文字列と同じハッシュが生成される', async () => {
+    const date = parseCalendarDate('2026-12-24');
+    const instant = parseInstant('2026-12-24T00:00:00Z');
+    expect(await createRequestHash({ expiresOn: date, at: instant })).toBe(
+      await createRequestHash({ expiresOn: '2026-12-24', at: '2026-12-24T00:00:00Z' }),
+    );
   });
 });

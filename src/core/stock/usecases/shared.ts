@@ -1,5 +1,17 @@
-import type { OperationContext } from '../../operations/runner';
-import type { StockLotId } from '../domain';
+import { createRequestHash } from '@lib/hash';
+import { generateId } from '@lib/id';
+import type { BatchStatement, Database } from '../../../infrastructure/db';
+import type { StockOperationKind } from '../../operations/constants';
+import {
+  runOperation,
+  type OperationContext,
+  type OperationPlan,
+  type OperationResult,
+  type OperationScope,
+} from '../../operations/runner';
+import type * as Lot from '../domain';
+import { makeCreatedEvent, makeTransitionEvent, type TransitionEventInput } from '../events';
+import { insertStockEvent, insertStockLot, updateStockLot } from '../statements';
 
 export type NonEmptyArray<T> = readonly [T, ...T[]];
 
@@ -25,8 +37,8 @@ export function assertNonEmptyItems<T>(items: readonly T[]): asserts items is No
   }
 }
 
-export const assertUniqueLotIds = (items: readonly Readonly<{ lotId: StockLotId }>[]): void => {
-  const seen = new Set<StockLotId>();
+export const assertUniqueLotIds = (items: readonly Readonly<{ lotId: Lot.StockLotId }>[]): void => {
+  const seen = new Set<Lot.StockLotId>();
   for (const { lotId } of items) {
     if (seen.has(lotId)) {
       throw new DuplicateStockLotTargetError(lotId);
@@ -34,3 +46,56 @@ export const assertUniqueLotIds = (items: readonly Readonly<{ lotId: StockLotId 
     seen.add(lotId);
   }
 };
+
+export const runStockCommand = async <
+  K extends StockOperationKind,
+  TCommand extends Readonly<{ note?: string | null }>,
+>(
+  ctx: StockCommandContext,
+  kind: K,
+  command: TCommand,
+  build: (scope: OperationScope, note: string | null) => OperationPlan | Promise<OperationPlan>,
+): Promise<OperationResult> => {
+  const note = command.note ?? null;
+  const requestHash = await createRequestHash({
+    kind,
+    command: { ...command, note },
+  });
+  return runOperation({ ...ctx, requestHash }, kind, (scope) => build(scope, note));
+};
+
+export const planLotCreation = (
+  db: Database,
+  scope: OperationScope,
+  created: Lot.ActiveStockLot,
+  note: string | null,
+): readonly BatchStatement[] => [
+  insertStockLot(db, created),
+  insertStockEvent(
+    db,
+    makeCreatedEvent(created, {
+      id: generateId<'StockEvent'>(),
+      operationId: scope.operationId,
+      note,
+    }),
+  ),
+];
+
+export const planLotTransition = (
+  db: Database,
+  scope: OperationScope,
+  eventInput: TransitionEventInput,
+  current: Lot.StockLot,
+  next: Lot.StockLot,
+  note: string | null,
+): readonly BatchStatement[] => [
+  updateStockLot(db, current, next),
+  insertStockEvent(
+    db,
+    makeTransitionEvent(eventInput, current, next, {
+      id: generateId<'StockEvent'>(),
+      operationId: scope.operationId,
+      note,
+    }),
+  ),
+];
