@@ -37,6 +37,14 @@ export function assertNonEmptyItems<T>(items: readonly T[]): asserts items is No
   }
 }
 
+export const mapNonEmpty = <T, U>(
+  items: NonEmptyArray<T>,
+  fn: (item: T) => U,
+): NonEmptyArray<U> => {
+  const [first, ...rest] = items;
+  return [fn(first), ...rest.map(fn)];
+};
+
 export const assertUniqueLotIds = (items: readonly Readonly<{ lotId: Lot.StockLotId }>[]): void => {
   const seen = new Set<Lot.StockLotId>();
   for (const { lotId } of items) {
